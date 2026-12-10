@@ -19,12 +19,22 @@ if not hmac.compare_digest(pw.encode(), st.secrets["APP_PASSCODE"].encode()):
 @st.cache_resource
 def load():
     with open("corpus.json", encoding="utf-8") as f:
-        return Index(json.load(f)), genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
+        idx = Index(json.load(f))
+    client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
+    model = st.secrets.get("GEMINI_MODEL")
+    if not model:  # 이 키로 쓸 수 있는 모델 중 최신 일반 flash 자동 선택
+        names = [m.name.split("/")[-1] for m in client.models.list()
+                 if "generateContent" in (m.supported_actions or [])]
+        flash = [n for n in names if "flash" in n and not any(
+            x in n for x in ("lite", "image", "tts", "live", "audio", "exp", "preview"))]
+        model = sorted(flash)[-1] if flash else names[0]
+    return idx, client, model
 
 
-idx, client = load()
+idx, client, MODEL = load()
 with st.expander("등록된 규정"):
     st.write(", ".join(sorted({c["doc"] for c in idx.c})))
+    st.caption(f"사용 모델: {MODEL}")
 
 
 def ask(q):
@@ -33,7 +43,7 @@ def ask(q):
     ctx = "\n".join(f'<조문 id="C{i + 1}" 문서="{c["doc"]}" 조="{c["art"]}">\n{c["text"]}\n</조문>'
                     for i, c in enumerate(given))
     r = client.models.generate_content(
-        model=st.secrets.get("GEMINI_MODEL", "gemini-flash-latest"),
+        model=MODEL,
         contents=f"{ctx}\n\n질문: {q}",
         config=types.GenerateContentConfig(system_instruction=SYSTEM, temperature=0,
                                            response_mime_type="application/json", response_json_schema=SCHEMA))
@@ -49,7 +59,10 @@ def ask(q):
 
 # 질문마다 새로 답함 (대화 기록을 쓰지 않아 앞 대화가 섞이지 않음)
 q = st.text_area("질문", placeholder="예) 신규공급 시 가공지역과 지중지역이 섞여 있으면 시설부담금은 어떤 기준으로 산정하나요?")
-if st.button("질문하기", type="primary") and q.strip():
+if st.button("질문하기", type="primary"):
+    if not q.strip():
+        st.warning("질문을 입력해 주세요.")
+        st.stop()
     with st.spinner("규정 검토 중..."):
         try: res = ask(q.strip()[:1000])
         except Exception as e: res = {"ok": False, "answer": f"오류: {type(e).__name__} - {e}"}
