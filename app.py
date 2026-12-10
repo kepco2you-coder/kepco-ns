@@ -185,10 +185,11 @@ def verify(res, given):
         if len(q) < 6 or q not in bare(ch["text"]):
             return f"인용문이 원문과 다름 ({ch['doc']} {ch['art']}): \"{c['quote'][:80]}\""
         cited.append(ch)
+    # 답에 나온 조항은 이번에 제공한 근거 조문(given) 안에 실제로 있어야 함 → 지어낸 조항 차단
     for a in ART_INLINE.findall(res["answer"]):
         k = key(a)
-        if not any(k == ch["art"] or k in key(ch["text"]) for ch in cited):
-            return f"근거 없는 조항 언급: {a}"
+        if not any(k == ch["art"] or k in key(ch["text"]) for ch in given):
+            return f"제공된 근거에 없는 조항 언급: {a}"
     return None
 
 
