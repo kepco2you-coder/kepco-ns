@@ -5,7 +5,7 @@ import hmac, json, os, re, time
 import streamlit as st
 from google import genai
 from google.genai import errors, types
-from app import Index, verify, dedupe, gate_chunks, kw_of, rank, NOTFOUND
+from app import Index, verify, dedupe, gate_chunks, kw_of, rank, refs_to_official, NOTFOUND
 
 
 def secret(name, default=None):
@@ -47,7 +47,7 @@ SYSTEM = """너는 한국전력공사 영업·요금·수요관리 업무를 20�
 - <조문>에 없는 규정명·조항 번호·수치·절차를 만들지 않는다. 기억이나 상식으로 보충하지 않는다. 이전 대화 내용은 맥락 파악용일 뿐 근거로 쓰지 않는다.
 - citations에는 결론·설명·절차에 쓴 근거 조문을 모두 넣는다. quote는 그 조문에서 글자 그대로 복사한 핵심 문구(한 문장 이내).
 - 조항을 언급할 때는 문서명과 함께 쓴다(예: "영업업무처리지침 제66조", "상황별 고객응대 매뉴얼 사례 64-1").
-- "상황별고객응대매뉴얼"은 실무 사례 자료다. 사례 앞의 [규정대조: …] 표시가 '일치'가 아니면 그 사례만으로 결론을 내리지 말고, 확인사항에 "해당 매뉴얼 사례의 근거 규정 원문 확인 필요"를 적는다.
+- "상황별고객응대매뉴얼"은 근거가 아니라 "실무에서 이렇게 처리한다"는 가이드다. 처리 순서·응대 방법을 참고하는 데만 쓰고, 결론·설명·절차의 근거와 citations는 반드시 법령·약관·세칙·지침 조문에서 가져온다. 매뉴얼 사례를 근거 조항처럼 쓰지 않는다. 공식 조문으로 뒷받침되지 않는 내용은 확인사항에 "공식 규정 근거 확인 필요"로 적는다.
 - <조문>만으로 답할 수 없으면 found=false로 하고, 결론에 어떤 규정이 더 필요한지 한 줄로 쓴다.
 - 문장은 짧고 명료하게, 존댓말로 쓴다."""
 
@@ -121,6 +121,8 @@ def ask(q, prev):
     found = idx.search(" ".join([base, exp["업무분류"], *exp["검색어"]]), 30)
     big = kw >= 10000  # 분산에너지법 시행령 제25조: 10MW(10,000kW) 이상, 증설로 10MW 이상이 되는 경우 포함
     given = dedupe((gate_chunks(idx.c) if big else []) + found)[:14]
+    # 매뉴얼 사례가 근거로 적어 둔 공식 조문(예: 기본공급약관 제89조) 원문을 함께 제공
+    given = dedupe(given + refs_to_official([c for c in given if rank(c["doc"]) == 4], idx.c))[:20]
     if not given: return {"ok": False, "결론": NOTFOUND}
     ctx = "\n".join(f'<조문 id="C{i + 1}" 위치="{where(c)}">\n{c["text"]}\n</조문>' for i, c in enumerate(given))
     note = (f"\n\n[선결 확인] 질문의 용량이 약 {kw:,.0f}kW로 10MW 이상입니다. 전력계통영향평가 대상 여부부터 판단하세요."
@@ -136,7 +138,13 @@ def ask(q, prev):
     byid = {f"C{i + 1}": c for i, c in enumerate(given)}
     srcs = sorted({(where(byid[c["id"]]), rank(byid[c["id"]]["doc"]), c["quote"]) for c in res["citations"]},
                   key=lambda x: x[1])
-    return {"ok": True, **res, "big": big, "sources": [(w, qu) for w, _, qu in srcs]}
+    official = [(w, qu) for w, r, qu in srcs if r < 4]          # 근거: 법령·약관·세칙·지침만
+    guides = sorted({where(c) for c in given if rank(c["doc"]) == 4})[:5]  # 매뉴얼은 참고용
+    if not official:
+        return {"ok": False, "near": guides,
+                "결론": "공식 규정(법령·약관·세칙·지침) 근거를 확인하지 못해 답변을 보류했습니다. "
+                        "아래 매뉴얼 사례는 참고용이며 근거가 아닙니다. 소관부서에 문의해 주세요."}
+    return {"ok": True, **res, "big": big, "sources": official, "guides": guides}
 
 
 def show(res):
@@ -154,9 +162,11 @@ def show(res):
     if res["확인사항"]:
         st.warning("**확인할 사항**\n\n" + "\n".join(
             f"- {md(re.sub(r'^\s*(\d+\s*단계\s*[:.]?|\d+[.)])\s*', '', s))}" for s in res["확인사항"]))
-    st.markdown("**근거 위치** (원문 그대로 인용, 자동 검증 통과)")
+    st.markdown("**근거 위치** (법령·약관·세칙·지침 원문 그대로 인용, 자동 검증 통과)")
     for w, quote in res["sources"]:
         st.markdown(md(f"- **{w}** — \"{quote}\""))
+    if res.get("guides"):
+        st.caption("참고한 실무 가이드(근거 아님): " + md(", ".join(res["guides"])))
     if res.get("sec"): st.caption(f"응답 시간 {res['sec']}초")
 
 

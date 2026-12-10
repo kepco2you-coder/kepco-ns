@@ -148,6 +148,24 @@ def gate_chunks(chunks):
     return out
 
 
+REF = re.compile(r"(기본공급약관\s*시행세칙|기본공급약관|보완공급약관|선택공급약관|영업업무처리지침|요금업무처리지침|"
+                 r"수요관리업무처리지침|전기사업법\s*시행령|전기사업법\s*시행규칙|전기사업법|"
+                 r"분산에너지\s*활성화\s*특별법\s*시행령|분산에너지\s*활성화\s*특별법)[』」\s]*(제\s*\d+\s*조(?:\s*의\s*\d+)?)")
+
+
+def refs_to_official(manual_chunks, corpus, limit=6):
+    """매뉴얼 사례가 '규정 근거'로 적어 둔 조항(예: 기본공급약관 제89조)의 공식 조문 원문을 찾아옴."""
+    out, seen = [], set()
+    for m in manual_chunks:
+        for d, a in REF.findall(m["text"]):
+            k = (key(d), key(a))
+            if k in seen: continue
+            seen.add(k)
+            out += [c for c in corpus if key(c["doc"].split("_")[0]) == k[0] and c["art"] == k[1] and not is_toc(c)][:2]
+            if len(out) >= limit: return out[:limit]
+    return out
+
+
 def kw_of(text):
     """질문 속 용량을 kW로. '4만kW', '15MW', '12,000킬로와트' 등. 가장 큰 값."""
     best = 0
@@ -183,8 +201,8 @@ def verify(res, given):
         if not ch: return f"존재하지 않는 근거 {c['id']}"
         q = bare(c["quote"])  # 기호(※, **, 따옴표 등) 차이는 무시하고 글자·숫자만 대조
         if len(q) < 6: return f"인용문이 너무 짧음 ({ch['doc']} {ch['art']})"
-        if q not in bare(ch["text"]):
-            # 출처 표시만 틀린 경우: 제공된 다른 근거에서 찾아 실제 위치(상위 규정 우선)로 고침
+        if q not in bare(ch["text"]) or rank(ch["doc"]) == 4:
+            # 출처가 틀렸거나 매뉴얼(가이드)을 인용한 경우: 같은 문장이 있는 실제 위치로 고침(상위 규정 우선)
             hits = sorted((i for i, g in enumerate(given) if q in bare(g["text"])), key=lambda i: rank(given[i]["doc"]))
             if not hits:
                 return f"인용문이 원문과 다름 ({ch['doc']} {ch['art']}): \"{c['quote'][:80]}\""
