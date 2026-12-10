@@ -182,8 +182,13 @@ def verify(res, given):
         ch = byid.get(c["id"])
         if not ch: return f"존재하지 않는 근거 {c['id']}"
         q = bare(c["quote"])  # 기호(※, **, 따옴표 등) 차이는 무시하고 글자·숫자만 대조
-        if len(q) < 6 or q not in bare(ch["text"]):
-            return f"인용문이 원문과 다름 ({ch['doc']} {ch['art']}): \"{c['quote'][:80]}\""
+        if len(q) < 6: return f"인용문이 너무 짧음 ({ch['doc']} {ch['art']})"
+        if q not in bare(ch["text"]):
+            # 출처 표시만 틀린 경우: 제공된 다른 근거에서 찾아 실제 위치(상위 규정 우선)로 고침
+            hits = sorted((i for i, g in enumerate(given) if q in bare(g["text"])), key=lambda i: rank(given[i]["doc"]))
+            if not hits:
+                return f"인용문이 원문과 다름 ({ch['doc']} {ch['art']}): \"{c['quote'][:80]}\""
+            c["id"], ch = f"C{hits[0] + 1}", given[hits[0]]
         cited.append(ch)
     # 답에 나온 조항은 이번에 제공한 근거 조문(given) 안에 실제로 있어야 함 → 지어낸 조항 차단
     for a in ART_INLINE.findall(res["answer"]):
