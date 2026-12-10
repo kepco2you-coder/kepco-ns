@@ -106,6 +106,57 @@ class Index:
         return [self.c[i] for _, i in sorted(sc, reverse=True)[:k]]
 
 
+# ---------- 근거 정리: 목차 제거, 중복 제거, 선결 조항 ----------
+def rank(doc):  # 규정 위계: 법령 > 약관 > 세칙 > 지침 > 매뉴얼
+    if doc.startswith("상황별"): return 4
+    if "지침" in doc: return 3
+    if "세칙" in doc: return 2
+    if "약관" in doc: return 1
+    return 0
+
+
+def is_toc(c):  # "제8조 (전기사용신청) ······ 7" 같은 목차 줄
+    return bool(re.search(r"[·.]{6,}", c["text"])) and len(c["text"]) < 300
+
+
+def dedupe(chunks, th=0.6):
+    """거의 같은 내용(약관을 세칙·지침이 그대로 옮긴 경우 등)은 상위 규정 하나만 남김."""
+    out, sigs = [], []
+    for c in chunks:
+        if is_toc(c): continue
+        s = set(grams(c["text"][:600]))
+        dup = next((i for i, t in enumerate(sigs) if s and len(s & t) / len(s | t) > th), None)
+        if dup is None:
+            out.append(c); sigs.append(s)
+        elif rank(c["doc"]) < rank(out[dup]["doc"]):
+            out[dup], sigs[dup] = c, s
+    return out
+
+
+GATE_10MW = [("분산에너지활성화특별법시행령", "제25조"), ("분산에너지활성화특별법", "제23조"),
+             ("분산에너지활성화특별법", "제24조"), ("기본공급약관시행세칙", "제4조"),
+             ("기본공급약관", "제8조"), ("전기사업법시행령", "제5조의5")]
+
+
+def gate_chunks(chunks):
+    """10MW 이상 신·증설의 선결 요건(전력계통영향평가·대량 사전요청) 조문."""
+    out = []
+    for d, a in GATE_10MW:
+        out += [c for c in chunks if c["doc"].split("_")[0] == d and c["art"] == a and not is_toc(c)
+                and (d != "기본공급약관시행세칙" or "계통영향" in c["text"])
+                and (d != "전기사업법시행령" or "대량" in c["text"])]
+    return out
+
+
+def kw_of(text):
+    """질문 속 용량을 kW로. '4만kW', '15MW', '12,000킬로와트' 등. 가장 큰 값."""
+    best = 0
+    for n, man, unit in re.findall(r"(\d[\d,]*(?:\.\d+)?)\s*(만)?\s*(MW|㎿|메가와트|kW|KW|kw|㎾|킬로와트)", text):
+        v = float(n.replace(",", "")) * (10000 if man else 1)
+        best = max(best, v * 1000 if unit in ("MW", "㎿", "메가와트") else v)
+    return best
+
+
 # ---------- 답변 + 근거 검증 ----------
 SYSTEM = """너는 한국전력공사 직원의 업무처리 문의에 답한다. 사용자 메시지의 <조문>만 근거로 쓴다.
 규칙:
