@@ -1,8 +1,15 @@
 """Streamlit Cloud용 화면 (Gemini). 검색·검증 로직은 app.py 재사용.
 Secrets: GEMINI_API_KEY, APP_PASSCODE, (선택) GEMINI_MODEL
 """
-import hmac, json, re
+import hmac, json, os, re
 import streamlit as st
+
+
+def secret(name, default=None):
+    """Hugging Face Spaces는 환경변수, Streamlit Cloud는 st.secrets로 전달."""
+    if os.environ.get(name): return os.environ[name]
+    try: return st.secrets.get(name, default)
+    except Exception: return default
 from google import genai
 from google.genai import errors, types
 from app import Index, verify, NOTFOUND
@@ -11,8 +18,12 @@ st.set_page_config(page_title="업무 규정 문의", page_icon="⚡")
 st.title("⚡ 업무 규정 문의 (시제품)")
 st.caption("등록된 약관·지침 원문에서만 답하며, 인용이 원문과 일치하지 않으면 답하지 않습니다. 고객 개인정보는 입력하지 마세요.")
 
+PASSCODE = secret("APP_PASSCODE")
+if not PASSCODE:
+    st.error("관리자: APP_PASSCODE(접속 암호)를 Secrets에 설정해 주세요.")
+    st.stop()
 pw = st.text_input("접속 암호", type="password")
-if not hmac.compare_digest(pw.encode(), st.secrets["APP_PASSCODE"].encode()):
+if not hmac.compare_digest(pw.encode(), PASSCODE.encode()):
     st.stop()
 
 # 답변 절차: 질문 이해(쟁점) → 해당 조항 판단 → 결론 → 처리 절차. 필드 순서대로 생성되므로 순서가 곧 사고 순서.
@@ -28,6 +39,7 @@ SYSTEM = """너는 한국전력공사 영업·요금 실무 선임이다. 후배
 규칙:
 - <조문>에 없는 규정명, 조항 번호, 수치, 절차를 만들지 않는다. 기억이나 상식으로 보충하지 않는다.
 - citations에는 결론과 절차의 근거가 된 조문만 넣는다. quote는 그 조문에서 글자 그대로 복사한 핵심 문구(한 문장 이내).
+- "상황별고객응대매뉴얼"은 실무 사례 자료다. 비슷한 사례가 있으면 처리 방법을 참고하되, 법령·약관·지침 조문이 함께 있으면 그 조문을 결론의 근거로 우선 쓰고, 매뉴얼과 조문이 다르면 조문을 따른다. 매뉴얼 사례 앞의 [규정대조: …] 표시가 '일치'가 아니면 그 사례만으로 결론을 내리지 말고, 확인사항에 "해당 매뉴얼 사례의 근거 규정 원문 확인 필요"를 적는다.
 - <조문>만으로 답할 수 없으면 found=false로 하고, 결론에 어떤 규정이 더 필요한지 한 줄로 쓴다.
 - 조항을 언급할 때는 "영업업무처리지침 제66조"처럼 문서명과 함께 쓴다. 문장은 짧고 명료하게 쓴다."""
 
@@ -48,9 +60,9 @@ SCHEMA = {"type": "object", "additionalProperties": False,
 def load():
     with open("corpus.json", encoding="utf-8") as f:
         idx = Index(json.load(f))
-    client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
-    if st.secrets.get("GEMINI_MODEL"):
-        return idx, client, [st.secrets["GEMINI_MODEL"]]
+    client = genai.Client(api_key=secret("GEMINI_API_KEY"))
+    if secret("GEMINI_MODEL"):
+        return idx, client, [secret("GEMINI_MODEL")]
     # 이 키로 쓸 수 있는 flash 모델을 최신순으로. 혼잡(503)·한도(429)면 다음 모델로 넘어감
     names = [m.name.split("/")[-1] for m in client.models.list()
              if "generateContent" in (m.supported_actions or [])]

@@ -15,6 +15,7 @@ ROOT = Path(__file__).parent
 DOCS, CORPUS, LOG = ROOT / "docs", ROOT / "corpus.json", ROOT / "qa_log.jsonl"
 MODEL = "claude-opus-5-5"
 ART_HEAD = re.compile(r"(?m)^[ \t]*(제\s*\d+\s*조(?:\s*의\s*\d+)?)")
+CASE_HEAD = re.compile(r"(?m)^[ \t]*\S.{2,80}?\s(\d{1,3}-\d{1,3})[ \t]*(?:\[질문\d*\])?[ \t]*$")
 ART_INLINE = re.compile(r"제\s*\d+\s*조(?:\s*의\s*\d+)?")
 MAX_CHUNK = 6000
 NOTFOUND = "등록된 규정에서 근거를 찾지 못했습니다. 소관부서에 문의해 주세요."
@@ -48,8 +49,13 @@ def read_text(p):
 
 def split(doc, text):
     """조(條) 단위로 자르고, 너무 긴 조는 같은 조 번호로 나눔. 조가 없으면 문단 묶음."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
     ms = list(ART_HEAD.finditer(text))
-    if ms:
+    cases = list(CASE_HEAD.finditer(text)) if "[질문" in text else []
+    if cases:  # 상황별 매뉴얼: 사례 번호(예: 83-1) 단위
+        parts = [(f"사례{m.group(1)}", text[m.start(): n.start() if n else len(text)])
+                 for m, n in zip(cases, cases[1:] + [None])]
+    elif ms:
         parts = [(key(m.group(1)), text[m.start(): n.start() if n else len(text)])
                  for m, n in zip(ms, ms[1:] + [None])]
     else:
