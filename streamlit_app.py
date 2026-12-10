@@ -1,7 +1,7 @@
 """업무 규정 문의 (대화형, Gemini). 검색·검증 로직은 app.py 재사용.
 환경변수(또는 Streamlit Secrets): GEMINI_API_KEY, APP_PASSCODE, (선택) GEMINI_MODEL
 """
-import hmac, json, os, re
+import hmac, json, os, re, time
 import streamlit as st
 from google import genai
 from google.genai import errors, types
@@ -91,16 +91,19 @@ def load():
 
 
 idx, client, MODELS = load()
+# 검색어 풀기처럼 가벼운 일은 빠른 lite 모델 먼저 (없으면 일반 모델)
+LITE = [m for m in MODELS if "lite" in m] + [m for m in MODELS if "lite" not in m]
 
 
-def generate(contents, system, schema):
+def generate(contents, system, schema, models=None):
+    models = (models or MODELS)[:4]
     cfg = types.GenerateContentConfig(system_instruction=system, temperature=0,
                                       response_mime_type="application/json", response_json_schema=schema)
-    for i, m in enumerate(MODELS[:4]):
+    for i, m in enumerate(models):
         try:
             return json.loads(client.models.generate_content(model=m, contents=contents, config=cfg).text)
         except (errors.ServerError, errors.ClientError) as e:
-            if e.code not in (429, 500, 503) or i == min(len(MODELS), 4) - 1: raise
+            if e.code not in (429, 500, 503) or i == len(models) - 1: raise
 
 
 def where(c):  # 근거 위치를 사람이 읽기 좋게
@@ -112,7 +115,7 @@ def where(c):  # 근거 위치를 사람이 읽기 좋게
 def ask(q, prev):
     # 1) 질문을 업무 용어·검색어로 풀기 (이어지는 질문이면 앞 질문도 함께)
     base = f"{prev['q']}\n{q}" if prev else q
-    exp = generate(base, EXPAND, EXP_SCHEMA)
+    exp = generate(base, EXPAND, EXP_SCHEMA, LITE)
     kw = max(exp.get("capacity_kw") or 0, kw_of(base))
     # 2) 검색 → 선결 조항(10MW 이상) 우선 → 목차·중복 제거
     found = idx.search(" ".join([base, exp["업무분류"], *exp["검색어"]]), 30)
@@ -154,6 +157,7 @@ def show(res):
     st.markdown("**근거 위치** (원문 그대로 인용, 자동 검증 통과)")
     for w, quote in res["sources"]:
         st.markdown(md(f"- **{w}** — \"{quote}\""))
+    if res.get("sec"): st.caption(f"응답 시간 {res['sec']}초")
 
 
 with st.sidebar:
@@ -180,9 +184,11 @@ if q := st.chat_input("업무 질문을 입력하세요 (예: 4만kW 데이터�
     st.session_state.chat.append({"role": "user", "q": q})
     with st.chat_message("user"): st.markdown(md(q))
     with st.chat_message("assistant"):
+        t0 = time.time()
         with st.spinner("규정 검토 중..."):
             try: res = ask(q, prev)
             except Exception as e: res = {"ok": False, "결론": f"오류: {type(e).__name__} - {e}"}
+        res["sec"] = round(time.time() - t0, 1)
         print(json.dumps({"q": q, **res}, ensure_ascii=False))  # 서버 로그에서 품질 점검용
         show(res)
     st.session_state.chat.append({"role": "assistant", "res": res})
