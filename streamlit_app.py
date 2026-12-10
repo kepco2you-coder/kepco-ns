@@ -4,7 +4,7 @@ Secrets: GEMINI_API_KEY, APP_PASSCODE, (선택) GEMINI_MODEL
 import hmac, json
 import streamlit as st
 from google import genai
-from google.genai import types
+from google.genai import errors, types
 from app import Index, verify, SYSTEM, SCHEMA, NOTFOUND
 
 st.set_page_config(page_title="업무 규정 문의", page_icon="⚡")
@@ -21,20 +21,29 @@ def load():
     with open("corpus.json", encoding="utf-8") as f:
         idx = Index(json.load(f))
     client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
-    model = st.secrets.get("GEMINI_MODEL")
-    if not model:  # 이 키로 쓸 수 있는 모델 중 최신 일반 flash 자동 선택
-        names = [m.name.split("/")[-1] for m in client.models.list()
-                 if "generateContent" in (m.supported_actions or [])]
-        flash = [n for n in names if "flash" in n and not any(
-            x in n for x in ("lite", "image", "tts", "live", "audio", "exp", "preview"))]
-        model = sorted(flash)[-1] if flash else names[0]
-    return idx, client, model
+    if st.secrets.get("GEMINI_MODEL"):
+        return idx, client, [st.secrets["GEMINI_MODEL"]]
+    # 이 키로 쓸 수 있는 flash 모델을 최신순으로. 혼잡(503)·한도(429)면 다음 모델로 넘어감
+    names = [m.name.split("/")[-1] for m in client.models.list()
+             if "generateContent" in (m.supported_actions or [])]
+    ok = [n for n in names if "flash" in n and not any(
+        x in n for x in ("image", "tts", "live", "audio", "exp", "preview"))]
+    models = sorted([n for n in ok if "lite" not in n], reverse=True) + sorted([n for n in ok if "lite" in n], reverse=True)
+    return idx, client, models or names[:1]
 
 
-idx, client, MODEL = load()
+idx, client, MODELS = load()
 with st.expander("등록된 규정"):
     st.write(", ".join(sorted({c["doc"] for c in idx.c})))
-    st.caption(f"사용 모델: {MODEL}")
+    st.caption("사용 모델(순서대로 시도): " + ", ".join(MODELS[:4]))
+
+
+def generate(contents, config):
+    for i, m in enumerate(MODELS[:4]):
+        try:
+            return client.models.generate_content(model=m, contents=contents, config=config)
+        except (errors.ServerError, errors.ClientError) as e:
+            if e.code not in (429, 500, 503) or i == min(len(MODELS), 4) - 1: raise
 
 
 def ask(q):
@@ -42,11 +51,9 @@ def ask(q):
     if not given: return {"ok": False, "answer": NOTFOUND}
     ctx = "\n".join(f'<조문 id="C{i + 1}" 문서="{c["doc"]}" 조="{c["art"]}">\n{c["text"]}\n</조문>'
                     for i, c in enumerate(given))
-    r = client.models.generate_content(
-        model=MODEL,
-        contents=f"{ctx}\n\n질문: {q}",
-        config=types.GenerateContentConfig(system_instruction=SYSTEM, temperature=0,
-                                           response_mime_type="application/json", response_json_schema=SCHEMA))
+    r = generate(f"{ctx}\n\n질문: {q}",
+                 types.GenerateContentConfig(system_instruction=SYSTEM, temperature=0,
+                                             response_mime_type="application/json", response_json_schema=SCHEMA))
     near = [f"{c['doc']} {c['art']}" for c in given[:5]]
     res = json.loads(r.text)
     if not res["found"]: return {"ok": False, "answer": f"{NOTFOUND}\n\n({res['answer']})", "near": near}
