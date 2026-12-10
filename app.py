@@ -23,6 +23,7 @@ NOTFOUND = "등록된 규정에서 근거를 찾지 못했습니다. 소관부�
 
 def norm(s): return re.sub(r"\s+", " ", s).strip()
 def key(s): return re.sub(r"\s+", "", s)
+def bare(s): return re.sub(r"[^0-9A-Za-z가-힣]", "", s)
 
 
 # ---------- 수집 ----------
@@ -129,8 +130,9 @@ def verify(res, given):
     for c in res["citations"]:
         ch = byid.get(c["id"])
         if not ch: return f"존재하지 않는 근거 {c['id']}"
-        q = key(c["quote"])
-        if len(q) < 6 or q not in key(ch["text"]): return f"인용문이 원문과 다름 ({ch['doc']} {ch['art']})"
+        q = bare(c["quote"])  # 기호(※, **, 따옴표 등) 차이는 무시하고 글자·숫자만 대조
+        if len(q) < 6 or q not in bare(ch["text"]):
+            return f"인용문이 원문과 다름 ({ch['doc']} {ch['art']}): \"{c['quote'][:80]}\""
         cited.append(ch)
     for a in ART_INLINE.findall(res["answer"]):
         k = key(a)
