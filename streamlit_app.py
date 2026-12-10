@@ -1,7 +1,7 @@
 """Streamlit Cloud용 화면 (Gemini). 검색·검증 로직은 app.py 재사용.
 Secrets: GEMINI_API_KEY, APP_PASSCODE, (선택) GEMINI_MODEL
 """
-import hmac, json
+import hmac, json, re
 import streamlit as st
 from google import genai
 from google.genai import errors, types
@@ -111,7 +111,7 @@ if st.button("질문하기", type="primary"):
     st.caption(f"쟁점: {res['쟁점']}")
     st.success(f"**결론**  \n{res['결론']}")
     if res["처리절차"]:
-        st.markdown("**처리 절차**\n\n" + "\n".join(f"{i}. {s}" for i, s in enumerate(res["처리절차"], 1)))
+        st.markdown("**처리 절차**\n\n" + "\n".join(f"{i}. {re.sub(r'^\s*\d+[.)]\s*', '', s)}" for i, s in enumerate(res["처리절차"], 1)))
     if res["확인사항"]:
         st.warning("**확인할 사항**\n\n" + "\n".join(f"- {s}" for s in res["확인사항"]))
     with st.expander(f"근거 조문 {len(res['sources'])}건 (원문 그대로 인용, 자동 검증 통과)"):
