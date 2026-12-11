@@ -61,4 +61,30 @@ r = qa.ask("태양광 3.2kW 요금상계거래 신청 방법", None)
 assert "결론" in r, r
 print("선별 요청 크기(토큰):", PICKS); assert PICKS and PICKS[0] + 300 < 8000, "선별 요청이 Groq 한도 초과"
 print("ask 결과:", "ok" if r["ok"] else r["결론"][:80])
+
+# 웹 검색 답변 (규정·매뉴얼에 근거 없을 때): Groq compound 응답 흉내
+qa.client = None
+ANS = {"쟁점": "x", "결론": "판례상 가능합니다.", "설명": "대법원 판례에 따릅니다.", "처리절차": ["1단계"], "확인사항": [],
+       "출처": [{"제목": "가짜", "url": "https://fake.example/x"}]}
+def web_fake(tools):
+    def f(req, timeout):
+        body = json.loads(req.data); assert body["model"].startswith("groq/compound"), body["model"]
+        assert "response_format" not in body
+        msg = {"content": "```json\n" + json.dumps(ANS, ensure_ascii=False) + "\n```", "executed_tools": tools}
+        return io.BytesIO(json.dumps({"choices": [{"message": msg}]}).encode())
+    return f
+EXP = {"의도": "x"}
+urllib.request.urlopen = web_fake([{"type": "search", "search_results": {"results": [{"title": "대법원 2019다1234", "url": "https://law.example/1"}]}}])
+r = qa.no_rule("전주 이설 비용 부담 판례?", EXP, None, ["영업업무처리지침 제80조"])
+assert r["ok"] and r["web"] == [("대법원 2019다1234", "https://law.example/1")] and r["sources"] == [], r
+assert "(웹 검색)" in r["model"]
+# 검색 기록에 없는 주소(모델이 지어낸 출처)는 인정 안 함 → 기존 안내로
+urllib.request.urlopen = web_fake([])
+r = qa.no_rule("x", EXP, None, [], "규정 없음")
+assert not r["ok"] and qa.NOTFOUND in r["결론"], r
+# 검색 기록 텍스트에 나온 주소는 인정
+urllib.request.urlopen = web_fake([{"type": "search", "output": "결과: https://fake.example/x 본문"}])
+r = qa.no_rule("x", EXP, None, [])
+assert r["ok"] and r["web"] == [("가짜", "https://fake.example/x")], r
+print("웹 검색 답변 OK")
 print("ALL OK")

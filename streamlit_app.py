@@ -19,6 +19,7 @@ st.set_page_config(page_title="업무 규정 문의", page_icon="⚡")
 st.title("⚡ 업무 규정 문의 (시제품)")
 st.caption("법령·약관·세칙·지침 원문을 근거로 답하고, 인용 문구는 원문과 자동 대조해 근거 위치를 표시합니다. "
            "공식 근거가 없으면 상황별 매뉴얼 실무 사례로 안내하고 확인할 관련 규정을 알려 드립니다. "
+           "규정·매뉴얼 모두에 없으면 외부 검색으로 판례·법리 해석을 찾아 답하며, 그 경우 답변에 따로 표시합니다. "
            "고객 개인정보는 입력하지 마세요.")
 
 PASSCODE = secret("APP_PASSCODE")
@@ -29,7 +30,7 @@ pw = st.text_input("접속 암호", type="password")
 if not hmac.compare_digest(pw.encode(), PASSCODE.encode()):
     st.stop()
 
-from qa import ask, idx, MODELS, FALLBACKS
+from qa import ask, idx, MODELS, FALLBACKS, WEB_NOTE
 
 
 def show(res):
@@ -37,6 +38,7 @@ def show(res):
         st.warning(md(res["결론"]))
         if res.get("near"): st.caption("참고로 검색된 위치: " + md(", ".join(res["near"])))
         return
+    if res.get("web"): st.error("**지침·규정 근거 없음 — 판례·법리 해석 기반 답변**  \n" + WEB_NOTE)
     if res.get("big"): st.info("**선결 요건 적용**: 10MW 이상 신·증설 → 전력계통영향평가 대상 여부부터 검토")
     st.caption(md(f"쟁점: {res['쟁점']}"))
     st.success(md(f"**결론**  \n{res['결론']}"))
@@ -47,7 +49,12 @@ def show(res):
     if res["확인사항"]:
         st.warning("**확인할 사항**\n\n" + "\n".join(
             f"- {md(re.sub(r'^\s*(\d+\s*단계\s*[:.]?|\d+[.)])\s*', '', s))}" for s in res["확인사항"]))
-    if res["sources"]:
+    if res.get("web"):
+        st.markdown("**참고한 외부 자료** (판례·해석례·법령, 원문 직접 확인 필요)")
+        for t, u in res["web"]:
+            st.markdown(f"- [{md(t).replace('[', '(').replace(']', ')')}]({u})")
+        if res.get("near"): st.caption("참고로 검색된 내부 규정 위치: " + md(", ".join(res["near"])))
+    elif res["sources"]:
         st.markdown("**근거 위치** (법령·약관·세칙·지침 원문 그대로 인용, 자동 검증 통과)")
         for w, quote in res["sources"]:
             st.markdown(md(f"- **{w}** — \"{quote}\""))

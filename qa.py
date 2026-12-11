@@ -196,6 +196,90 @@ def retrieve(base, exp, big):
     return dedupe(given + refs_to_official([c for c in given if rank(c["doc"]) == 4], idx.c))[:16]
 
 
+# ---------- 등록 규정·매뉴얼로 답할 수 없을 때: 웹 검색 기반 판례·법리 해석 ----------
+WEB_NOTE = ("이 답변은 등록된 지침·규정에서 근거를 찾을 수 없어, 외부 검색으로 확인한 통상적인 판례·법리적 해석에서 가져온 정보입니다. "
+            "공식 근거가 아니므로 처리 전 소관부서 확인이 필요합니다.")
+WEB = """너는 한국전력공사 영업·요금·수요관리 실무와 전기사업 관련 법리에 밝은 전문가다. 한전 내부 지침·약관·매뉴얼에서는 이 질문의 근거를 찾지 못했다.
+구글 검색으로 대법원·하급심 판례, 법제처 법령해석례, 국민권익위원회·공정거래위원회 결정, 전기위원회·주무부처 유권해석, 관련 법령 조문을 찾아 한전 업무 실정에 맞게 답한다.
+규칙:
+- 판례·해석례를 근거로 쓸 때는 법원·선고일·사건번호(또는 해석례 번호)를 밝힌다. 검색 결과에서 확인한 것만 쓰고, 사건번호·조문·수치를 지어내지 않는다.
+- 한전 내부 규정을 추측해서 쓰지 않는다. 판례·법리상 일반 원칙이 한전 업무에 어떻게 적용될지를 설명한다.
+- 신입 직원이 바로 이해하도록 짧고 명료한 존댓말로 쓴다.
+출력은 다른 글 없이 JSON 객체 하나만:
+{"쟁점": "질문 상황 한 문장", "결론": "직접적인 답 1~2문장", "설명": "판례·법리상 판단 이유 2~4문장",
+ "처리절차": ["실무 순서 2~5단계, 각 단계 끝에 (근거: 판례/법령명)"], "확인사항": ["결론이 달라지는 지점, 최대 3개"],
+ "출처": [{"제목": "판례·해석례·법령 이름", "url": "검색 결과 주소"}]}"""
+
+
+def parse_json(text):
+    m = re.search(r"\{.*\}", text or "", re.S)
+    out = json.loads(m.group(0)) if m else {}
+    if not (out.get("결론") and out.get("설명")): raise ValueError("JSON 항목 누락")
+    return out
+
+
+def web_answer(q, exp, prev):
+    """Gemini(Google 검색) → Groq compound(내장 웹 검색) 순서. 실제 검색 출처가 없으면 실패로 봄. 반환: (답, [(제목, url)])"""
+    hist = f"[이전 대화 — 맥락 참고용]\n질문: {prev['q']}\n결론: {prev.get('결론', '')}\n\n" if prev else ""
+    prompt = f"{hist}질문: {q}\n(질문 의도 정리: {exp.get('의도', '')})"
+    errs = []
+    cfg = types.GenerateContentConfig(system_instruction=WEB, temperature=0.2,
+                                      tools=[types.Tool(google_search=types.GoogleSearch())])
+    for m in (MODELS[:3] if client else []):
+        try:
+            r = client.models.generate_content(model=m, contents=prompt, config=cfg)
+            gm = r.candidates[0].grounding_metadata
+            web = [(c.web.title or c.web.uri, c.web.uri) for c in ((gm and gm.grounding_chunks) or []) if c.web and c.web.uri]
+            if not web: raise ValueError("검색 출처 없음")
+            LAST["model"] = f"{m} + Google 검색"
+            return parse_json(r.text), web
+        except (errors.ServerError, errors.ClientError) as e:
+            errs.append(f"{m} {e.code}")
+        except (ValueError, AttributeError, IndexError) as e:
+            errs.append(f"{m} {type(e).__name__}")
+    for m in (("groq/compound", "groq/compound-mini") if _gk else ()):
+        try:
+            body = {"model": m, "temperature": 0.2, "max_completion_tokens": 2000,
+                    "messages": [{"role": "system", "content": WEB}, {"role": "user", "content": prompt}]}
+            req = urllib.request.Request(GROQ + "/chat/completions", json.dumps(body).encode(),
+                                         {"Authorization": f"Bearer {_gk}", "Content-Type": "application/json",
+                                          "User-Agent": "ns-rules/1.0"})
+            with urllib.request.urlopen(req, timeout=120) as r:
+                msg = json.load(r)["choices"][0]["message"]
+            tools = msg.get("executed_tools") or []
+            web = [(x.get("title") or x["url"], x["url"]) for t in tools
+                   for x in ((t.get("search_results") or {}).get("results") or []) if x.get("url")]
+            out = parse_json(msg.get("content"))
+            if not web:  # 검색 결과 목록이 따로 없으면, 실제 검색 기록에 나온 주소만 인정
+                seen = json.dumps(tools, ensure_ascii=False)
+                web = [(s.get("제목") or s["url"], s["url"]) for s in out.get("출처", [])
+                       if isinstance(s, dict) and s.get("url") and s["url"] in seen]
+            if not web: raise ValueError("검색 출처 없음")
+            LAST["model"] = f"{m} (웹 검색)"
+            return out, web
+        except urllib.error.HTTPError as e:
+            errs.append(f"{m} {e.code}")
+        except (ValueError, KeyError, OSError) as e:
+            errs.append(f"{m} {type(e).__name__}")
+    raise RuntimeError("웹 검색 답변 실패: " + ", ".join(errs or ["AI 키 없음"]))
+
+
+def no_rule(q, exp, prev, near, why=""):
+    """등록 규정·매뉴얼로 답할 수 없을 때 웹 검색 답변으로. 그것도 실패하면 기존 안내."""
+    try:
+        out, web = web_answer(q, exp, prev)
+    except Exception as e:
+        print(json.dumps({"web_fail": str(e)[:300]}, ensure_ascii=False))
+        return {"ok": False, "결론": NOTFOUND + (f"\n\n({why})" if why else ""), "near": near}
+    seen, links = set(), []
+    for t, u in web:
+        if u not in seen: seen.add(u); links.append((t, u))
+    lst = lambda v: [str(x) for x in v][:6] if isinstance(v, list) else []
+    return {"ok": True, "쟁점": str(out.get("쟁점", "")), "결론": str(out["결론"]), "설명": str(out["설명"]),
+            "처리절차": lst(out.get("처리절차")), "확인사항": lst(out.get("확인사항")),
+            "sources": [], "web": links[:8], "near": near, "model": LAST.get("model")}
+
+
 def ask(q, prev):
     # 1) 질문을 업무 용어·검색어로 풀기 (이어지는 질문이면 앞 질문도 함께)
     base = f"{prev['q']}\n{q}" if prev else q
@@ -204,7 +288,7 @@ def ask(q, prev):
     # 2) 검색 → 선결 조항(10MW 이상) 우선 → 목차·중복 제거
     big = kw >= 10000  # 분산에너지법 시행령 제25조: 10MW(10,000kW) 이상, 증설로 10MW 이상이 되는 경우 포함
     given = retrieve(base, exp, big)
-    if not given: return {"ok": False, "결론": NOTFOUND}
+    if not given: return no_rule(q, exp, prev, [])
     ctx = "\n".join(f'<조문 id="C{i + 1}" 위치="{where(c)}">\n{c["text"]}\n</조문>' for i, c in enumerate(given))
     note = (f"\n\n[선결 확인] 질문의 용량이 약 {kw:,.0f}kW로 10MW 이상입니다. 전력계통영향평가 대상 여부부터 판단하세요."
             if big else "")
@@ -213,11 +297,11 @@ def ask(q, prev):
     small = squeeze(given, " ".join([q, exp.get("의도", ""), *exp.get("검색문", []), *exp["검색어"]]))
     res = generate(ctx + tail, SYSTEM, SCHEMA, small=small + tail)
     near = [where(c) for c in given[:6]]
-    if not res["found"]: return {"ok": False, "결론": f"{NOTFOUND}\n\n({res['결론']})", "near": near}
+    if not res["found"]: return no_rule(q, exp, prev, near, res["결론"])
     # 3) 결론·설명·절차·확인사항 전체를 원문과 대조
     body = "\n".join([res["결론"], res["설명"], *res["처리절차"], *res["확인사항"]])
     err = verify({"answer": body, "citations": res["citations"]}, given)
-    if err: return {"ok": False, "결론": f"근거 검증에 실패해 답변을 보류했습니다: {err}\n\n소관부서에 문의해 주세요.", "near": near}
+    if err: return no_rule(q, exp, prev, near, f"근거 검증 실패: {err}")
     byid = {f"C{i + 1}": c for i, c in enumerate(given)}
     srcs = sorted({(where(byid[c["id"]]), rank(byid[c["id"]]["doc"]), c["quote"]) for c in res["citations"]},
                   key=lambda x: x[1])
