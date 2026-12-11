@@ -33,7 +33,7 @@ SYSTEM = """너는 한국전력공사 영업·요금·수요관리 업무를 20�
 - citations에는 결론·설명·절차에 쓴 근거 조문을 모두 넣는다. quote는 그 조문에서 글자 그대로 복사한 핵심 문구(한 문장 이내).
 - 조항을 언급할 때는 문서명과 함께 쓴다(예: "영업업무처리지침 제66조", "상황별 고객응대 매뉴얼 사례 64-1").
 - "상황별고객응대매뉴얼"은 근거가 아니라 "실무에서 이렇게 처리한다"는 가이드다. 처리 순서·응대 방법을 참고하는 데만 쓰고, 결론·설명·절차의 근거와 citations는 반드시 법령·약관·세칙·지침 조문에서 가져온다. 매뉴얼 사례를 근거 조항처럼 쓰지 않는다. 공식 조문으로 뒷받침되지 않는 내용은 확인사항에 "공식 규정 근거 확인 필요"로 적는다.
-- <조문>만으로 답할 수 없으면 found=false로 하고, 결론에 어떤 규정이 더 필요한지 한 줄로 쓴다.
+- 질문의 일부라도 <조문>으로 답할 수 있으면 found=true로 하고 답할 수 있는 부분을 충실히 답한다. <조문>에 없는 부분은 확인사항에 "공식 규정 근거 확인 필요: (무엇)"으로 적는다. 질문에 전혀 답할 수 없을 때만 found=false로 하고, 결론에 어떤 규정이 더 필요한지 한 줄로 쓴다.
 - 문장은 짧고 명료하게, 존댓말로 쓴다."""
 
 SCHEMA = {"type": "object", "additionalProperties": False,
@@ -149,7 +149,8 @@ def squeeze(given, q, limit=SMALL_CHARS):
     # 공식 규정(법령·약관·세칙·지침)을 먼저 담고 매뉴얼은 남는 자리에 → 근거가 압축에서 잘리지 않게
     for i in sorted(range(len(given)), key=lambda i: (rank(given[i]["doc"]) == 4, i)):
         c = given[i]
-        lines = [l for l in c["text"].split("\n") if l.strip()]
+        # 줄바꿈 없이 한 줄로 저장된 조문이 많아 문장·항(①②, 1.) 단위로 나눔
+        lines = [l.strip() for l in re.split(r"\n|(?<=다\.)\s+|\s(?=[①-⑳])|\s(?=\d{1,2}\.\s)", c["text"]) if l.strip()]
         if not lines or left < 150: break
         best = sorted(range(1, len(lines)), key=lambda j: -len(qg & set(grams(lines[j]))))[:4]
         text = "\n".join(lines[j] for j in sorted({0, *best}))[:min(left, 900)]  # 제목 줄 + 관련 줄 4개
