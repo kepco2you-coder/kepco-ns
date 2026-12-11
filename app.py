@@ -8,6 +8,7 @@
 """
 import hmac, json, math, os, re, sys, time
 from collections import Counter
+from difflib import SequenceMatcher
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -191,6 +192,25 @@ SCHEMA = {"type": "object", "additionalProperties": False, "required": ["found",
                              "properties": {"id": {"type": "string"}, "quote": {"type": "string"}}}}}}
 
 
+def locate(quote, text, th=0.9):
+    """quote와 90% 이상 같은 원문 구간을 찾아 원문 그대로 돌려줌. 없으면 None.
+    모델이 괄호 속 몇 글자를 빠뜨리는 식의 베끼기 실수만 허용 (구간이 인용보다 25% 넘게 길면 거부)."""
+    qb = bare(quote)
+    pos = [i for i, ch in enumerate(text) if bare(ch)]
+    tb = "".join(text[i] for i in pos)
+    if len(qb) < 6: return None
+    a = SequenceMatcher(None, qb, tb, autojunk=False).find_longest_match(0, len(qb), 0, len(tb))
+    if a.size < 6: return None
+    off = max(0, a.b - a.a - len(qb) // 4)  # 가장 긴 일치 구간 주변만 비교
+    win = tb[off:a.b + (len(qb) - a.a) + len(qb) // 4]
+    blocks = [b for b in SequenceMatcher(None, qb, win, autojunk=False).get_matching_blocks() if b.size >= 4]
+    if not blocks: return None
+    s, e = off + blocks[0].b, off + blocks[-1].b + blocks[-1].size
+    if sum(b.size for b in blocks) >= th * len(qb) and e - s <= 1.25 * len(qb):
+        return text[pos[s]:pos[e - 1] + 1]
+    return None
+
+
 def verify(res, given):
     """인용이 실제 조문에 있는지, 답변에 나온 조항 번호가 인용 근거 안에 있는지 대조. 문제 없으면 None."""
     byid = {f"C{i + 1}": c for i, c in enumerate(given)}
@@ -199,14 +219,20 @@ def verify(res, given):
     for c in res["citations"]:
         ch = byid.get(c["id"])
         if not ch: return f"존재하지 않는 근거 {c['id']}"
-        q = bare(c["quote"])  # 기호(※, **, 따옴표 등) 차이는 무시하고 글자·숫자만 대조
-        if len(q) < 6: return f"인용문이 너무 짧음 ({ch['doc']} {ch['art']})"
-        if q not in bare(ch["text"]) or rank(ch["doc"]) == 4:
+        # 기호(※, **, 따옴표 등) 차이는 무시하고 글자·숫자만 대조. "A ... B"처럼 생략한 인용은 조각마다 같은 조문에 있어야 함
+        parts = [bare(p) for p in re.split(r"\.{3,}|…|\n", c["quote"]) if len(bare(p)) >= 6]
+        if not parts: return f"인용문이 너무 짧음 ({ch['doc']} {ch['art']})"
+        has = lambda g: all(p in bare(g["text"]) for p in parts)
+        if not has(ch) or rank(ch["doc"]) == 4:
             # 출처가 틀렸거나 매뉴얼(가이드)을 인용한 경우: 같은 문장이 있는 실제 위치로 고침(상위 규정 우선)
-            hits = sorted((i for i, g in enumerate(given) if q in bare(g["text"])), key=lambda i: rank(given[i]["doc"]))
-            if not hits:
-                return f"인용문이 원문과 다름 ({ch['doc']} {ch['art']}): \"{c['quote'][:80]}\""
-            c["id"], ch = f"C{hits[0] + 1}", given[hits[0]]
+            order = sorted(range(len(given)), key=lambda i: (rank(given[i]["doc"]), given[i] is not ch))
+            hits = [i for i in order if has(given[i])]
+            if hits:
+                c["id"], ch = f"C{hits[0] + 1}", given[hits[0]]
+            else:  # 몇 글자 빠뜨린 인용: 원문과 90% 이상 일치하면 그 자리의 원문 그대로로 바꿈 (지어낸 인용은 여전히 차단)
+                fix = next(((i, s) for i in order if (s := locate(c["quote"], given[i]["text"]))), None)
+                if not fix: return f"인용문이 원문과 다름 ({ch['doc']} {ch['art']}): \"{c['quote'][:80]}\""
+                c["id"], c["quote"], ch = f"C{fix[0] + 1}", fix[1], given[fix[0]]
         cited.append(ch)
     # 답에 나온 조항은 이번에 제공한 근거 조문(given) 안에 실제로 있어야 함 → 지어낸 조항 차단
     for a in ART_INLINE.findall(res["answer"]):

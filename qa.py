@@ -96,7 +96,9 @@ LAST = {}  # 마지막으로 답한 모델 (화면·로그 표시용)
 def call_openai(url, key, model, system, schema, contents):
     body = {"model": model, "temperature": 0, "max_completion_tokens": 2000,
             "response_format": {"type": "json_object"},
-            "messages": [{"role": "system", "content": f"{system}\n\n반드시 다음 JSON 스키마에 맞는 JSON 객체 하나만 출력:\n"
+            "messages": [{"role": "system", "content": f"{system}\n\n- quote는 <조문>의 한 줄 안에서 연속된 부분을 한 글자도 바꾸지 말고 복사한다. "
+                                                       f"여러 줄을 잇거나 \"...\"로 생략하지 않는다.\n"
+                                                       f"\n반드시 다음 JSON 스키마에 맞는 JSON 객체 하나만 출력:\n"
                                                        f"{json.dumps(schema, ensure_ascii=False)}"},
                          {"role": "user", "content": contents}]}
     if "gpt-oss" in model: body["reasoning_effort"] = "low"  # 생각 토큰도 한도에 잡힘
