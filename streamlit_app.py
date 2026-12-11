@@ -1,6 +1,6 @@
 """업무 규정 문의 (대화형 화면). 질의응답 엔진은 qa.py, 환경변수 설명도 qa.py 참고. 접속 암호: APP_PASSCODE
 """
-import hmac, json, os, re, time
+import hmac, html, json, os, re, time
 import streamlit as st
 
 
@@ -11,77 +11,149 @@ def secret(name, default=None):
     except Exception: return default
 
 
-def md(s):  # 마크다운에서 '~'가 취소선으로 바뀌는 문제 방지 (예: 10.12.~10.23.)
-    return str(s).replace("~", "\\~")
+def h(s):  # 모델 출력은 항상 이스케이프 후 HTML에 넣음 (빈 줄이 HTML 블록을 끊지 않게 줄바꿈은 <br>)
+    return html.escape(str(s)).replace("\n", "<br>")
 
 
-st.set_page_config(page_title="업무 규정 문의", page_icon="⚡")
-st.title("⚡ 업무 규정 문의 (시제품)")
-st.caption("법령·약관·세칙·지침 원문을 근거로 답하고, 인용 문구는 원문과 자동 대조해 근거 위치를 표시합니다. "
-           "공식 근거가 없으면 상황별 매뉴얼 실무 사례로 안내하고 확인할 관련 규정을 알려 드립니다. "
-           "규정·매뉴얼 모두에 없으면 외부 검색으로 판례·법리 해석을 찾아 답하며, 그 경우 답변에 따로 표시합니다. "
-           "고객 개인정보는 입력하지 마세요.")
+def step(s): return h(re.sub(r"^\s*(\d+\s*단계\s*[:.]?|\d+[.)])\s*", "", s))
+
+
+st.set_page_config(page_title="업무 규정 문의 · 한전 남서울본부", page_icon="⚡", layout="centered")
+
+st.markdown("""
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+<style>
+:root { --paper:#FAFBFC; --ink:#18212B; --navy:#1E4B86; --slate:#5B6675; --hair:#DCE2EA; --amber:#B7791F; --amber-bg:#FBF5EA; }
+.stApp, .stApp *:not([data-testid="stIconMaterial"]) { font-family:"Pretendard Variable", Pretendard, -apple-system, "Malgun Gothic", sans-serif !important; }
+.stApp { background:var(--paper); color:var(--ink); }
+.stApp p, .stApp li, .stApp div, .stApp h1, .stApp h4, .stApp span { word-break:keep-all !important; overflow-wrap:break-word; }
+#MainMenu, footer, [data-testid="stToolbar"], [data-testid="stDecoration"], [data-testid="stSidebar"], [data-testid="collapsedControl"] { display:none !important; }
+header[data-testid="stHeader"] { background:transparent; height:0; }
+.block-container { max-width:760px; padding-top:3.2rem; padding-bottom:7rem; }
+
+.mast h1 { font-size:2.05rem; font-weight:700; letter-spacing:-0.035em; line-height:1.2; margin:0; padding:0; color:var(--ink); }
+.mast p { margin:.55rem 0 0; color:var(--slate); font-size:.95rem; line-height:1.65; max-width:62ch; }
+.mast svg { display:block; width:100%; height:30px; margin:1.1rem 0 1.6rem; }
+.mast .org { font-size:.86rem; color:var(--navy); font-weight:600; margin-bottom:.5rem; }
+
+.q { margin:2.2rem 0 .9rem; padding-left:.9rem; border-left:3px solid var(--hair); color:var(--slate); font-size:.98rem; line-height:1.6; }
+.ans { background:#fff; border:1px solid var(--hair); border-radius:10px; padding:1.5rem 1.6rem 1.3rem; }
+.ans .issue { color:var(--slate); font-size:.86rem; margin-bottom:.4rem; }
+.ans .concl { font-size:1.22rem; font-weight:650; line-height:1.55; letter-spacing:-0.015em; margin:0 0 .9rem; }
+.ans h4 { font-size:.9rem; font-weight:700; color:var(--navy); margin:1.3rem 0 .45rem; padding:0; }
+.ans p, .ans li { font-size:.97rem; line-height:1.72; }
+.ans ol, .ans ul { margin:0; padding-left:1.3rem; }
+.ans li { margin:.2rem 0; }
+.ans .check li::marker { color:var(--amber); }
+.src { list-style:none; padding:0 !important; }
+.src li { display:flex; gap:.6rem; align-items:baseline; padding:.45rem 0; border-top:1px solid #EEF1F5; font-size:.9rem !important; }
+.src li:first-child { border-top:0; }
+.tag { flex:none; font-size:.74rem; font-weight:700; padding:.1rem .45rem; border-radius:4px; }
+.tag.rule { color:var(--navy); background:#E8EFF8; }
+.tag.manual { color:var(--slate); background:#EEF0F3; }
+.tag.web { color:var(--amber); background:var(--amber-bg); }
+.src .where { font-weight:600; }
+.src .quote { color:var(--slate); }
+.src a { color:var(--navy); text-decoration:underline; text-underline-offset:2px; }
+.notice { border-radius:8px; padding:.8rem 1rem; font-size:.9rem; line-height:1.6; margin-bottom:1.1rem; }
+.notice.web { background:var(--amber-bg); color:#7A4F12; border:1px solid #EBD6B0; }
+.notice.manual { background:#F1F3F6; color:#3E4855; border:1px solid var(--hair); }
+.notice.gate { background:#EDF2F9; color:#203F6B; border:1px solid #CBD9EC; }
+.notice b { font-weight:700; }
+.miss { background:#fff; border:1px dashed #C7CFDA; border-radius:10px; padding:1.1rem 1.3rem; color:#3E4855; font-size:.95rem; line-height:1.65; }
+.miss .near { color:var(--slate); font-size:.86rem; margin-top:.5rem; }
+
+.foot { margin-top:3.5rem; padding-top:1rem; border-top:1px solid var(--hair); color:var(--slate); font-size:.82rem; line-height:1.7; }
+.foot b { color:var(--ink); font-weight:600; }
+
+[data-testid="stChatInput"] textarea { font-size:1rem !important; }
+[data-testid="stChatInput"] > div { border-radius:10px !important; border-color:var(--hair) !important; }
+.stTextInput input { background:#fff; }
+.stButton button { border-radius:8px; border:1px solid var(--hair); color:var(--slate); background:#fff; font-size:.85rem; }
+.stButton button:hover { border-color:var(--navy); color:var(--navy); }
+a:focus-visible, button:focus-visible, textarea:focus-visible, input:focus-visible { outline:2px solid var(--navy) !important; outline-offset:2px; }
+@media (max-width:640px) { .block-container { padding-top:2rem; } .mast h1 { font-size:1.6rem; } .ans { padding:1.1rem 1.1rem 1rem; } }
+</style>
+""".replace("\n\n", "\n"), unsafe_allow_html=True)  # 빈 줄이 있으면 마크다운이 HTML 블록을 끊음
+
+# 배전선로: 전주 사이로 전선이 처지는 모양. 화면 폭에 맞춰 늘어남
+poles = range(0, 721, 120)
+sag = "".join(f"Q{x + 60} 19 {x + 120} 7 " for x in poles if x < 720)
+ticks = "".join(f'<line x1="{x}" y1="3" x2="{x}" y2="29" stroke="#1E4B86" stroke-width="2.2"/>'
+                f'<line x1="{x - 7}" y1="7" x2="{x + 7}" y2="7" stroke="#1E4B86" stroke-width="2"/>' for x in poles)
+st.markdown(f"""<div class="mast">
+<div class="org">한국전력공사 남서울본부</div>
+<h1>업무 규정 문의</h1>
+<p>영업·요금·수요관리 업무를 물어보면 법령·약관·세칙·지침 원문을 찾아 근거와 함께 답합니다.
+규정에 없으면 상황별 매뉴얼 사례로, 매뉴얼에도 없으면 판례·법리 해석으로 안내하고 그 사실을 표시합니다.</p>
+<svg viewBox="0 0 720 30" preserveAspectRatio="none" aria-hidden="true">
+<path d="M0 7 {sag}" fill="none" stroke="#1E4B86" stroke-width="1.4" vector-effect="non-scaling-stroke"/>{ticks}</svg>
+</div>""", unsafe_allow_html=True)
+
+FOOT = """<div class="foot"><b>한국전력공사 남서울본부 제작</b> · 시제품<br>
+답변은 업무 참고용입니다. 최종 처리는 소관부서 확인 후 진행하고, 고객 개인정보는 입력하지 마세요.</div>"""
 
 PASSCODE = secret("APP_PASSCODE")
 if not PASSCODE:
     st.error("관리자: APP_PASSCODE(접속 암호)를 설정해 주세요.")
     st.stop()
-pw = st.text_input("접속 암호", type="password")
-if not hmac.compare_digest(pw.encode(), PASSCODE.encode()):
-    st.stop()
+if not st.session_state.get("auth"):  # 통과하면 암호 칸은 숨김
+    pw = st.text_input("접속 암호", type="password", placeholder="안내받은 접속 암호를 입력하세요")
+    if not hmac.compare_digest(pw.encode(), PASSCODE.encode()):
+        st.markdown(FOOT, unsafe_allow_html=True)
+        st.stop()
+    st.session_state.auth = True
+    st.rerun()
 
-from qa import ask, idx, MODELS, FALLBACKS, WEB_NOTE
+from qa import ask, WEB_NOTE
 
 
 def show(res):
     if not res["ok"]:
-        st.warning(md(res["결론"]))
-        if res.get("near"): st.caption("참고로 검색된 위치: " + md(", ".join(res["near"])))
+        near = f'<div class="near">참고로 검색된 위치: {h(", ".join(res["near"]))}</div>' if res.get("near") else ""
+        st.markdown(f'<div class="miss">{h(res["결론"])}{near}</div>', unsafe_allow_html=True)
         return
-    if res.get("web"): st.error("**지침·규정 근거 없음 — 판례·법리 해석 기반 답변**  \n" + WEB_NOTE)
-    if res.get("big"): st.info("**선결 요건 적용**: 10MW 이상 신·증설 → 전력계통영향평가 대상 여부부터 검토")
-    st.caption(md(f"쟁점: {res['쟁점']}"))
-    st.success(md(f"**결론**  \n{res['결론']}"))
-    st.markdown(md(f"**설명**  \n{res['설명']}"))
-    if res["처리절차"]:
-        st.markdown("**처리 절차**\n\n" + "\n".join(
-            f"{i}. {md(re.sub(r'^\s*(\d+\s*단계\s*[:.]?|\d+[.)])\s*', '', s))}" for i, s in enumerate(res["처리절차"], 1)))
-    if res["확인사항"]:
-        st.warning("**확인할 사항**\n\n" + "\n".join(
-            f"- {md(re.sub(r'^\s*(\d+\s*단계\s*[:.]?|\d+[.)])\s*', '', s))}" for s in res["확인사항"]))
+    out = ['<div class="ans">']
     if res.get("web"):
-        st.markdown("**참고한 외부 자료** (판례·해석례·법령, 원문 직접 확인 필요)")
-        for t, u in res["web"]:
-            st.markdown(f"- [{md(t).replace('[', '(').replace(']', ')')}]({u})")
-        if res.get("near"): st.caption("참고로 검색된 내부 규정 위치: " + md(", ".join(res["near"])))
+        out.append(f'<div class="notice web"><b>지침·규정 근거 없음 — 판례·법리 해석 기반 답변</b><br>{h(WEB_NOTE)}</div>')
+    elif not res["sources"]:
+        out.append('<div class="notice manual"><b>공식 규정 근거 미확인</b><br>상황별 매뉴얼 실무 사례를 바탕으로 한 안내입니다. '
+                   '처리 전 관련 지침·약관 등 별도 규정을 반드시 확인하세요.</div>')
+    if res.get("big"):
+        out.append('<div class="notice gate"><b>선결 요건 적용</b><br>10MW 이상 신·증설이므로 전력계통영향평가 대상 여부부터 검토합니다.</div>')
+    if res.get("쟁점"): out.append(f'<div class="issue">{h(res["쟁점"])}</div>')
+    out.append(f'<p class="concl">{h(res["결론"])}</p>')
+    if res.get("설명"): out.append(f'<p>{h(res["설명"])}</p>')
+    if res.get("처리절차"):
+        out.append("<h4>처리 절차</h4><ol>" + "".join(f"<li>{step(s)}</li>" for s in res["처리절차"]) + "</ol>")
+    if res.get("확인사항"):
+        out.append('<h4>확인할 사항</h4><ul class="check">' + "".join(f"<li>{step(s)}</li>" for s in res["확인사항"]) + "</ul>")
+    if res.get("web"):
+        out.append('<h4>참고한 외부 자료</h4><ul class="src">' + "".join(
+            f'<li><span class="tag web">외부 판례</span><a href="{h(u)}" target="_blank" rel="noopener noreferrer">{h(t)}</a></li>'
+            for t, u in res["web"]) + "</ul>")
     elif res["sources"]:
-        st.markdown("**근거 위치** (법령·약관·세칙·지침 원문 그대로 인용, 자동 검증 통과)")
-        for w, quote in res["sources"]:
-            st.markdown(md(f"- **{w}** — \"{quote}\""))
+        out.append('<h4>근거</h4><ul class="src">' + "".join(
+            f'<li><span class="tag rule">규정</span><span><span class="where">{h(w)}</span> '
+            f'<span class="quote">“{h(q)}”</span></span></li>' for w, q in res["sources"]) + "</ul>")
     else:
-        st.info("**공식 규정 근거 미확인**: 상황별 매뉴얼 실무 사례를 바탕으로 한 안내입니다. "
-                "처리 전 관련 지침·약관 등 별도 규정을 반드시 확인하세요.")
-        for w, quote in res.get("manual", []):
-            st.markdown(md(f"- 참고 사례 **{w}** — \"{quote}\""))
-    if res.get("guides"):
-        st.caption("참고한 실무 가이드(근거 아님): " + md(", ".join(res["guides"])))
-    if res.get("sec"): st.caption(f"응답 시간 {res['sec']}초 · 답한 모델 {res.get('model') or '-'}")
+        out.append('<h4>참고 사례</h4><ul class="src">' + "".join(
+            f'<li><span class="tag manual">매뉴얼</span><span><span class="where">{h(w)}</span> '
+            f'<span class="quote">“{h(q)}”</span></span></li>' for w, q in res.get("manual", [])) + "</ul>")
+    out.append("</div>")
+    st.markdown("".join(out), unsafe_allow_html=True)
 
-
-with st.sidebar:
-    st.markdown("**등록된 규정**")
-    st.caption(md(", ".join(sorted({c["doc"] for c in idx.c}))))
-    st.caption("사용 모델(순서대로 시도): " + ", ".join(MODELS[:4] + [f[3] for f in FALLBACKS]))
-    if st.button("대화 새로 시작"):
-        st.session_state.chat = []
 
 st.session_state.setdefault("chat", [])
+if st.session_state.chat and st.button("새 대화 시작"):
+    st.session_state.chat = []
+    st.rerun()
+
 for m in st.session_state.chat:
-    with st.chat_message(m["role"]):
-        if m["role"] == "user":
-            st.markdown(md(m["q"]))
-        else:
-            show(m["res"])
+    if m["role"] == "user":
+        st.markdown(f'<div class="q">{h(m["q"])}</div>', unsafe_allow_html=True)
+    else:
+        show(m["res"])
 
 if q := st.chat_input("업무 질문을 입력하세요 (예: 4만kW 데이터센터 신규 접수 절차는?)"):
     q = q.strip()[:1000]
@@ -90,13 +162,14 @@ if q := st.chat_input("업무 질문을 입력하세요 (예: 4만kW 데이터�
         last = st.session_state.chat[-1].get("res", {})
         prev["결론"] = last.get("결론", "")
     st.session_state.chat.append({"role": "user", "q": q})
-    with st.chat_message("user"): st.markdown(md(q))
-    with st.chat_message("assistant"):
-        t0 = time.time()
-        with st.spinner("규정 검토 중..."):
-            try: res = ask(q, prev)
-            except Exception as e: res = {"ok": False, "결론": f"오류: {type(e).__name__} - {e}"}
-        res["sec"] = round(time.time() - t0, 1)
-        print(json.dumps({"q": q, **res}, ensure_ascii=False))  # 서버 로그에서 품질 점검용
-        show(res)
+    st.markdown(f'<div class="q">{h(q)}</div>', unsafe_allow_html=True)
+    t0 = time.time()
+    with st.spinner("규정을 찾아 검토하고 있습니다"):
+        try: res = ask(q, prev)
+        except Exception as e: res = {"ok": False, "결론": f"오류: {type(e).__name__} - {e}"}
+    res["sec"] = round(time.time() - t0, 1)
+    print(json.dumps({"q": q, **res}, ensure_ascii=False))  # 서버 로그에서 품질 점검용
+    show(res)
     st.session_state.chat.append({"role": "assistant", "res": res})
+
+st.markdown(FOOT, unsafe_allow_html=True)
