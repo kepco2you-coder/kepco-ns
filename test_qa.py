@@ -1,0 +1,55 @@
+"""오프라인 점검: 실제 corpus로 압축 크기·인용 검증·대체 연쇄·ask 전체 흐름. 실행: python test_qa.py
+(API 호출 없음. 실제 호출 점검은 selftest.py)"""
+import io, json, os, re, urllib.error, urllib.request
+for k in ("GEMINI_API_KEY", "GROQ_API_KEY", "FALLBACK_API_KEY", "OPENROUTER_API_KEY"): os.environ.pop(k, None)
+os.environ["GROQ_API_KEY"] = "test"
+import qa
+from app import verify, bare
+
+QS = ["배전선로 신규 신설 관련 기준은?", "태양광 3.2kW 요금상계거래 신청 방법",
+      "4만kW 데이터센터 신규 접수 절차는?", "전기요금 체납 시 공급정지 절차", "임시전력 신청 시 필요 서류"]
+try:
+    import tiktoken; enc = tiktoken.get_encoding("o200k_base"); tok = lambda s: len(enc.encode(s))
+except ImportError:
+    tok = len  # 없으면 글자 수로 (보수적)
+
+sysmsg = qa.SYSTEM + json.dumps(qa.SCHEMA, ensure_ascii=False)
+for q in QS:
+    given = qa.dedupe(qa.idx.search(q, 30))[:14]
+    given = qa.dedupe(given + qa.refs_to_official([c for c in given if qa.rank(c["doc"]) == 4], qa.idx.c))[:20]
+    small = qa.squeeze(given, q)
+    n = tok(sysmsg) + tok(small) + 2000  # 입력 + 출력 상한
+    print(f"{q} | 압축 조문 {small.count('<조문 ')}개 | 입력+출력 {n} 토큰")
+    assert n < 8000, "Groq 무료 8천 TPM 초과"
+    # 압축본에서 고른 문장을 인용해도 원문 전체 대조 검증을 통과해야 함
+    cites = []
+    for m in re.finditer(r'<조문 id="(C\d+)"[^>]*>\n(.*?)\n</조문>', small, re.S):
+        line = max(m.group(2).split("\n"), key=len)
+        if len(bare(line)) >= 6: cites.append({"id": m.group(1), "quote": line[:60]})
+    assert cites and verify({"answer": "", "citations": cites}, given) is None, "압축본 인용이 검증 실패"
+
+# 대체 연쇄: 413 → 429 → 성공, Groq에는 압축본이 가야 함
+calls = []
+def fake(req, timeout):
+    body = json.loads(req.data); calls.append((body["model"], body["messages"][1]["content"]))
+    if len(calls) < 3: raise urllib.error.HTTPError(req.full_url, 413 if len(calls) == 1 else 429, "x", {}, io.BytesIO(b"{}"))
+    return io.BytesIO(json.dumps({"choices": [{"message": {"content": json.dumps({"a": 1})}}]}).encode())
+urllib.request.urlopen = fake
+assert qa.generate("FULL", "s", {"required": ["a"]}, small="SMALL") == {"a": 1}
+assert [c[1] for c in calls] == ["SMALL"] * 3 and qa.LAST["model"] == calls[2][0]
+calls.clear(); qa.generate("FULL", "s", {"required": ["a"]}, small="SMALL", light=True)
+assert calls[0][0] == "openai/gpt-oss-20b", "가벼운 일은 작은 모델부터"
+
+# ask 전체 흐름 (모델 응답은 실제 원문 문장으로 흉내)
+def fake_call(url, key, model, system, schema, contents):
+    if system == qa.EXPAND: return {"업무분류": "요금상계거래", "검색어": ["요금상계"], "capacity_kw": 3.2, "신증설": False}
+    m = re.search(r'<조문 id="(C\d+)" 위치="([^"]*)">\n(.*?)\n</조문>', contents, re.S)
+    assert "매뉴얼" not in m.group(2), "압축본 맨 앞이 매뉴얼 (공식 규정이 먼저여야 함)"
+    line = max(m.group(3).split("\n"), key=len)[:60]
+    return {"쟁점": "x", "found": True, "결론": "x", "설명": "x", "처리절차": [], "확인사항": [],
+            "citations": [{"id": m.group(1), "quote": line}]}
+qa.call_openai = fake_call
+r = qa.ask("태양광 3.2kW 요금상계거래 신청 방법", None)
+assert "결론" in r, r
+print("ask 결과:", "ok" if r["ok"] else r["결론"][:80])
+print("ALL OK")
