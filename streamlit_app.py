@@ -1,7 +1,8 @@
 """업무 규정 문의 (대화형, Gemini). 검색·검증 로직은 app.py 재사용.
 환경변수(또는 Streamlit Secrets): GEMINI_API_KEY, APP_PASSCODE, (선택) GEMINI_MODEL
+(선택) FALLBACK_API_KEY[, FALLBACK_BASE_URL, FALLBACK_MODEL]: Gemini 한도 초과 시 쓰는 OpenAI 호환 무료 AI (기본 Groq)
 """
-import hmac, json, os, re, time
+import hmac, json, os, re, time, urllib.request
 import streamlit as st
 from google import genai
 from google.genai import errors, types
@@ -78,15 +79,16 @@ EXP_SCHEMA = {"type": "object", "additionalProperties": False,
 def load():
     with open("corpus.json", encoding="utf-8") as f:
         idx = Index(json.load(f))
+    if not secret("GEMINI_API_KEY"): return idx, None, []
     client = genai.Client(api_key=secret("GEMINI_API_KEY"))
-    if secret("GEMINI_MODEL"):
-        return idx, client, [secret("GEMINI_MODEL")]
-    # 이 키로 쓸 수 있는 flash 모델을 최신순으로. 혼잡(503)·한도(429)면 다음 모델로
+    # 이 키로 쓸 수 있는 flash 모델을 최신순으로. 혼잡(503)·한도(429)면 다음 모델로 (한도는 모델별)
     names = [m.name.split("/")[-1] for m in client.models.list()
              if "generateContent" in (m.supported_actions or [])]
     ok = [n for n in names if "flash" in n and not any(
         x in n for x in ("image", "tts", "live", "audio", "exp", "preview"))]
     models = sorted([n for n in ok if "lite" not in n], reverse=True) + sorted([n for n in ok if "lite" in n], reverse=True)
+    pin = secret("GEMINI_MODEL")  # 지정해도 고정하지 않고 맨 앞에만 둠
+    if pin: models = [pin] + [m for m in models if m != pin]
     return idx, client, models or names[:1]
 
 
@@ -95,15 +97,35 @@ idx, client, MODELS = load()
 LITE = [m for m in MODELS if "lite" in m] + [m for m in MODELS if "lite" not in m]
 
 
+# Gemini 한도가 다 차면 쓰는 무료 대체 AI (OpenAI 호환 API, 기본: Groq)
+FB_KEY = secret("FALLBACK_API_KEY")
+FB_URL = secret("FALLBACK_BASE_URL", "https://api.groq.com/openai/v1")
+FB_MODEL = secret("FALLBACK_MODEL", "openai/gpt-oss-120b")
+
+
+def fallback(contents, system, schema):
+    body = {"model": FB_MODEL, "temperature": 0, "response_format": {"type": "json_object"},
+            "messages": [{"role": "system", "content": f"{system}\n\n반드시 다음 JSON 스키마에 맞는 JSON 객체 하나만 출력:\n"
+                                                       f"{json.dumps(schema, ensure_ascii=False)}"},
+                         {"role": "user", "content": contents}]}
+    req = urllib.request.Request(FB_URL.rstrip("/") + "/chat/completions", json.dumps(body).encode(),
+                                 {"Authorization": f"Bearer {FB_KEY}", "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=90) as r:
+        return json.loads(json.load(r)["choices"][0]["message"]["content"])
+
+
 def generate(contents, system, schema, models=None):
-    models = (models or MODELS)[:4]
+    models = (models or MODELS)[:4] if client else []
     cfg = types.GenerateContentConfig(system_instruction=system, temperature=0,
                                       response_mime_type="application/json", response_json_schema=schema)
     for i, m in enumerate(models):
         try:
             return json.loads(client.models.generate_content(model=m, contents=contents, config=cfg).text)
         except (errors.ServerError, errors.ClientError) as e:
-            if e.code not in (429, 500, 503) or i == len(models) - 1: raise
+            if e.code not in (429, 500, 503): raise
+            if i == len(models) - 1 and not FB_KEY: raise
+    if not FB_KEY: raise RuntimeError("GEMINI_API_KEY 또는 FALLBACK_API_KEY가 필요합니다")
+    return fallback(contents, system, schema)
 
 
 def where(c):  # 근거 위치를 사람이 읽기 좋게
@@ -173,7 +195,7 @@ def show(res):
 with st.sidebar:
     st.markdown("**등록된 규정**")
     st.caption(md(", ".join(sorted({c["doc"] for c in idx.c}))))
-    st.caption("사용 모델(순서대로 시도): " + ", ".join(MODELS[:4]))
+    st.caption("사용 모델(순서대로 시도): " + ", ".join(MODELS[:4] + ([FB_MODEL] if FB_KEY else [])))
     if st.button("대화 새로 시작"):
         st.session_state.chat = []
 
