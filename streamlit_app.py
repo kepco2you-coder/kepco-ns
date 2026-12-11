@@ -1,6 +1,6 @@
 """업무 규정 문의 (대화형 화면). 질의응답 엔진은 qa.py, 환경변수 설명도 qa.py 참고. 접속 암호: APP_PASSCODE
 """
-import hmac, html, json, os, re, time
+import hmac, html, json, os, re, threading, time, urllib.request
 import streamlit as st
 
 
@@ -93,6 +93,20 @@ st.markdown(f"""<div class="mast">
 FOOT = """<div class="foot"><b>한국전력공사 남서울본부 제작</b> · 시제품<br>
 답변은 업무 참고용입니다. 최종 처리는 소관부서 확인 후 진행하고, 고객 개인정보는 입력하지 마세요.</div>"""
 
+@st.cache_resource
+def keep_awake():
+    """무료 서버는 15분간 접속이 없으면 잠들고 깨는 데 1분 가까이 걸림 → 10분마다 자기 주소를 호출해 깨어 있게 함."""
+    url = os.environ.get("RENDER_EXTERNAL_URL")  # Render가 넣어 주는 공개 주소
+    if not url: return
+    def loop():
+        while True:
+            time.sleep(600)
+            try: urllib.request.urlopen(url + "/_stcore/health", timeout=30).read()
+            except Exception as e: print("keep_awake", type(e).__name__)
+    threading.Thread(target=loop, daemon=True).start()
+
+
+keep_awake()
 PASSCODE = secret("APP_PASSCODE")
 if not PASSCODE:
     st.error("관리자: APP_PASSCODE(접속 암호)를 설정해 주세요.")

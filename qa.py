@@ -2,7 +2,7 @@
 환경변수: GEMINI_API_KEY, (선택) GEMINI_MODEL
 무료 대체 AI(OmniRoute식 다중 공급자 연쇄): GROQ_API_KEY 또는 FALLBACK_API_KEY, (선택) OPENROUTER_API_KEY
 """
-import json, os, re, urllib.error, urllib.request
+import json, os, re, time, urllib.error, urllib.request
 from google import genai
 from google.genai import errors, types
 from app import Index, verify, dedupe, gate_chunks, kw_of, rank, refs_to_official, NOTFOUND, grams
@@ -66,7 +66,7 @@ def load():
     with open("corpus.json", encoding="utf-8") as f:
         idx = Index(json.load(f))
     if not secret("GEMINI_API_KEY"): return idx, None, []
-    client = genai.Client(api_key=secret("GEMINI_API_KEY"))
+    client = genai.Client(api_key=secret("GEMINI_API_KEY"), http_options=types.HttpOptions(timeout=20_000))  # 20초 넘게 걸리면 다음 모델로
     # 이 키로 쓸 수 있는 flash 모델을 최신순으로. 혼잡(503)·한도(429)면 다음 모델로 (한도는 모델별)
     names = [m.name.split("/")[-1] for m in client.models.list()
              if "generateContent" in (m.supported_actions or [])]
@@ -108,10 +108,28 @@ def call_openai(url, key, model, system, schema, contents):
     req = urllib.request.Request(url + "/chat/completions", json.dumps(body).encode(),
                                  {"Authorization": f"Bearer {key}", "Content-Type": "application/json",
                                   "User-Agent": "ns-rules/1.0"})  # 기본 Python-urllib UA는 Cloudflare가 403 차단
-    with urllib.request.urlopen(req, timeout=90) as r:
+    with urllib.request.urlopen(req, timeout=40) as r:
         out = json.loads(json.load(r)["choices"][0]["message"]["content"])
     if not all(k in out for k in schema["required"]): raise ValueError("JSON 항목 누락")
     return out
+
+
+# 막힌 모델은 기억했다가 건너뜀 (질문마다 AI를 3~4번 부르는데, 매번 막힌 모델부터 다시 두드리면 그만큼 느려짐)
+COOL = {}  # 모델 → 다시 시도해도 되는 시각
+
+
+def ready(m): return COOL.get(m, 0) <= time.time()
+
+
+def cool(m, code, body=""):
+    """404(단종)는 하루, 429는 공급자가 알려준 대기시간(없으면 2분, 일일 한도면 1시간), 시간초과·5xx는 1분."""
+    if code == 413: return  # 요청이 커서 실패. 모델은 정상
+    if code == 404: wait = 86400
+    elif code == 429:
+        t = re.search(r"try again in (?:(\d+)h)?(?:(\d+)m)?([\d.]+)s", body)
+        wait = (int(t[1] or 0) * 3600 + int(t[2] or 0) * 60 + float(t[3])) if t else (3600 if "per day" in body else 120)
+    else: wait = 60
+    COOL[m] = time.time() + wait
 
 
 def generate(contents, system, schema, models=None, small=None, light=False):
@@ -119,26 +137,30 @@ def generate(contents, system, schema, models=None, small=None, light=False):
     errs = []
     cfg = types.GenerateContentConfig(system_instruction=system, temperature=0,
                                       response_mime_type="application/json", response_json_schema=schema)
-    for m in ((models or MODELS)[:4] if client else []):
+    for m in ([m for m in (models or MODELS) if ready(m)][:3] if client else []):
         try:
             out = json.loads(client.models.generate_content(model=m, contents=contents, config=cfg).text)
             LAST["model"] = m
             return out
         except (errors.ServerError, errors.ClientError) as e:
-            if e.code not in (429, 500, 503): raise
-            errs.append(f"{m} {e.code}")
+            if e.code not in (404, 429, 500, 503): raise
+            cool(m, e.code, str(e)); errs.append(f"{m} {e.code}")
+        except (ValueError, OSError) as e:  # JSON 깨짐·시간 초과
+            cool(m, 0); errs.append(f"{m} {type(e).__name__}")
     for name, url, key, m, tight in (FALLBACKS[::-1] if light else FALLBACKS):
+        if not ready(m): continue
         try:
             out = call_openai(url, key, m, system, schema, (small or contents) if tight else contents)
             LAST["model"] = m
             return out
         except urllib.error.HTTPError as e:  # 413 너무 큼, 429 한도, 5xx 장애 → 다음
-            errs.append(f"{m} {e.code}")
-            print(json.dumps({"fallback_fail": m, "code": e.code,
-                              "body": e.read().decode(errors="replace")[:200]}, ensure_ascii=False))
+            body = e.read().decode(errors="replace")
+            cool(m, e.code, body); errs.append(f"{m} {e.code}")
+            print(json.dumps({"fallback_fail": m, "code": e.code, "body": body[:200]}, ensure_ascii=False))
         except (ValueError, KeyError, OSError) as e:  # JSON 깨짐·시간 초과 → 다음
+            if isinstance(e, TimeoutError): cool(m, 0)
             errs.append(f"{m} {type(e).__name__}")
-    raise RuntimeError(("모든 AI 한도 초과 또는 실패: " + ", ".join(errs)) if errs else "AI 키가 없습니다")
+    raise RuntimeError(("모든 AI 한도 초과 또는 실패: " + ", ".join(errs)) if errs else "지금 쓸 수 있는 AI가 없습니다(한도 대기 중)")
 
 
 SMALL_CHARS = 5000  # 압축본 조문 글자 수 상한 (Groq 무료 8천 TPM 안쪽이 되도록 실측으로 맞춤)
@@ -225,7 +247,7 @@ def web_answer(q, exp, prev):
     errs = []
     cfg = types.GenerateContentConfig(system_instruction=WEB, temperature=0.2,
                                       tools=[types.Tool(google_search=types.GoogleSearch())])
-    for m in (MODELS[:3] if client else []):
+    for m in ([m for m in MODELS if ready(m)][:2] if client else []):
         try:
             r = client.models.generate_content(model=m, contents=prompt, config=cfg)
             gm = r.candidates[0].grounding_metadata
@@ -234,11 +256,12 @@ def web_answer(q, exp, prev):
             LAST["model"] = f"{m} + Google 검색"
             return parse_json(r.text), web
         except (errors.ServerError, errors.ClientError) as e:
-            errs.append(f"{m} {e.code}")
+            cool(m, e.code, str(e)); errs.append(f"{m} {e.code}")
         except (ValueError, AttributeError, IndexError) as e:
             errs.append(f"{m} {type(e).__name__}")
     # gpt-oss: Groq 내장 browser_search 도구 / compound: 검색 내장 모델 (계정에 따라 없을 수 있음)
     for m in (("openai/gpt-oss-120b", "openai/gpt-oss-20b", "groq/compound", "groq/compound-mini") if _gk else ()):
+        if not ready(m): continue
         try:
             body = {"model": m, "temperature": 0.2, "max_completion_tokens": 2500,
                     "messages": [{"role": "system", "content": WEB}, {"role": "user", "content": prompt}]}
@@ -247,7 +270,7 @@ def web_answer(q, exp, prev):
             req = urllib.request.Request(GROQ + "/chat/completions", json.dumps(body).encode(),
                                          {"Authorization": f"Bearer {_gk}", "Content-Type": "application/json",
                                           "User-Agent": "ns-rules/1.0"})
-            with urllib.request.urlopen(req, timeout=120) as r:
+            with urllib.request.urlopen(req, timeout=45) as r:
                 msg = json.load(r)["choices"][0]["message"]
             tools = msg.get("executed_tools") or []
             web = [(x.get("title") or x["url"], x["url"]) for t in tools
@@ -261,17 +284,24 @@ def web_answer(q, exp, prev):
             LAST["model"] = f"{m} (웹 검색)"
             return out, web
         except urllib.error.HTTPError as e:
+            body = e.read().decode(errors="replace")
+            if e.code != 400: cool(m, e.code, body)  # 400은 그 질문에서만 도구를 잘못 쓴 것
             errs.append(f"{m} {e.code}")
-            print(json.dumps({"web_http_fail": m, "code": e.code, "body": e.read().decode(errors="replace")[:300]}, ensure_ascii=False))
+            print(json.dumps({"web_http_fail": m, "code": e.code, "body": body[:300]}, ensure_ascii=False))
         except (ValueError, KeyError, OSError) as e:
+            if isinstance(e, TimeoutError): cool(m, 0)
             errs.append(f"{m} {type(e).__name__}")
     raise RuntimeError("웹 검색 답변 실패: " + ", ".join(errs or ["AI 키 없음"]))
+
+
+WEB_BUDGET = 70  # 질문 받은 뒤 이 시간(초)이 지났으면 웹 검색은 생략 → 전체 2분 안에 답
 
 
 def no_rule(q, exp, prev, near, why=""):
     """등록 규정·매뉴얼로 답할 수 없을 때 웹 검색 답변으로. 그것도 실패하면 기존 안내."""
     try:
-        out, web = web_answer(q, exp, prev)
+        if time.time() - T.get("start", time.time()) > WEB_BUDGET: raise RuntimeError("시간 부족으로 웹 검색 생략")
+        out, web = web_answer(q, exp, prev); mark("web")
     except Exception as e:
         print(json.dumps({"web_fail": str(e)[:300]}, ensure_ascii=False))
         return {"ok": False, "결론": NOTFOUND + (f"\n\n({why})" if why else ""), "near": near}
@@ -284,14 +314,27 @@ def no_rule(q, exp, prev, near, why=""):
             "sources": [], "web": links[:8], "near": near, "model": LAST.get("model")}
 
 
+T = {}  # ponytail: 질문 1건의 단계별 시각. 동시 질문이 많아지면 세션별로 분리
+
+
+def mark(name): T[name] = round(time.time() - T["start"], 1)
+
+
 def ask(q, prev):
+    T.clear(); T["start"] = time.time()
+    try: return _ask(q, prev)
+    finally:
+        mark("total"); print(json.dumps({"timing": {k: v for k, v in T.items() if k != "start"}}, ensure_ascii=False))
+
+
+def _ask(q, prev):
     # 1) 질문을 업무 용어·검색어로 풀기 (이어지는 질문이면 앞 질문도 함께)
     base = f"{prev['q']}\n{q}" if prev else q
-    exp = generate(base, EXPAND, EXP_SCHEMA, LITE, light=True)
+    exp = generate(base, EXPAND, EXP_SCHEMA, LITE, light=True); mark("expand")
     kw = max(exp.get("capacity_kw") or 0, kw_of(base))
     # 2) 검색 → 선결 조항(10MW 이상) 우선 → 목차·중복 제거
     big = kw >= 10000  # 분산에너지법 시행령 제25조: 10MW(10,000kW) 이상, 증설로 10MW 이상이 되는 경우 포함
-    given = retrieve(base, exp, big)
+    given = retrieve(base, exp, big); mark("retrieve")
     if not given: return no_rule(q, exp, prev, [])
     ctx = "\n".join(f'<조문 id="C{i + 1}" 위치="{where(c)}">\n{c["text"]}\n</조문>' for i, c in enumerate(given))
     note = (f"\n\n[선결 확인] 질문의 용량이 약 {kw:,.0f}kW로 10MW 이상입니다. 전력계통영향평가 대상 여부부터 판단하세요."
@@ -299,7 +342,7 @@ def ask(q, prev):
     hist = f"\n\n[이전 대화 — 맥락 참고용, 근거 아님]\n질문: {prev['q']}\n결론: {prev.get('결론', '')}" if prev else ""
     tail = f"{hist}{note}\n\n질문: {q}\n(질문 의도 정리: {exp.get('의도', '')})"
     small = squeeze(given, " ".join([q, exp.get("의도", ""), *exp.get("검색문", []), *exp["검색어"]]))
-    res = generate(ctx + tail, SYSTEM, SCHEMA, small=small + tail)
+    res = generate(ctx + tail, SYSTEM, SCHEMA, small=small + tail); mark("answer")
     near = [where(c) for c in given[:6]]
     if not res["found"]: return no_rule(q, exp, prev, near, res["결론"])
     # 3) 결론·설명·절차·확인사항 전체를 원문과 대조

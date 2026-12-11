@@ -37,7 +37,7 @@ def fake(req, timeout):
 urllib.request.urlopen = fake
 assert qa.generate("FULL", "s", {"required": ["a"]}, small="SMALL") == {"a": 1}
 assert [c[1] for c in calls] == ["SMALL"] * 3 and qa.LAST["model"] == calls[2][0]
-calls.clear(); qa.generate("FULL", "s", {"required": ["a"]}, small="SMALL", light=True)
+qa.COOL.clear(); calls.clear(); qa.generate("FULL", "s", {"required": ["a"]}, small="SMALL", light=True)
 assert calls[0][0] == "openai/gpt-oss-20b", "가벼운 일은 작은 모델부터"
 
 # ask 전체 흐름 (모델 응답은 실제 원문 문장으로 흉내)
@@ -56,7 +56,7 @@ def fake_call(url, key, model, system, schema, contents):
     return {"쟁점": "x", "found": True, "결론": "x", "설명": "x", "처리절차": [], "확인사항": [],
             "citations": [{"id": m.group(1), "quote": line}]}
 PICKS = []
-qa.call_openai = fake_call
+qa.call_openai = fake_call; qa.COOL.clear()
 r = qa.ask("태양광 3.2kW 요금상계거래 신청 방법", None)
 assert "결론" in r, r
 print("선별 요청 크기(토큰):", PICKS); assert PICKS and PICKS[0] + 300 < 8000, "선별 요청이 Groq 한도 초과"
@@ -88,4 +88,21 @@ urllib.request.urlopen = web_fake([{"type": "search", "output": "결과: https:/
 r = qa.no_rule("x", EXP, None, [])
 assert r["ok"] and r["web"] == [("가짜", "https://fake.example/x")], r
 print("웹 검색 답변 OK")
+# 막힌 모델 건너뛰기: Groq가 알려준 대기시간·단종(404)·일일 한도
+import time as _t
+qa.COOL.clear(); now = _t.time()
+qa.cool("a", 429, 'Please try again in 3m1.008s'); assert 180 < qa.COOL["a"] - now < 183
+qa.cool("b", 404); assert not qa.ready("b")
+qa.cool("c", 429, "tokens per day (TPD)"); assert qa.COOL["c"] - now > 3000
+qa.cool("d", 413); assert qa.ready("d")
+qa.COOL.clear(); qa.COOL["openai/gpt-oss-120b"] = now + 999
+urllib.request.urlopen = web_fake([{"type": "search", "search_results": {"results": [{"title": "t", "url": "https://u"}]}}])
+seen = []
+_orig = urllib.request.urlopen
+def spy(req, timeout): seen.append(json.loads(req.data)["model"]); return _orig(req, timeout)
+urllib.request.urlopen = spy
+qa.web_answer("x", EXP, None); assert seen == ["openai/gpt-oss-20b"], seen  # 쉬는 모델은 안 부름
+qa.T.clear(); qa.T["start"] = now - 100
+r = qa.no_rule("x", EXP, None, []); assert not r["ok"] and len(seen) == 1, "시간 초과 시 웹 검색 생략"
+print("대기·시간제한 OK")
 print("ALL OK")
