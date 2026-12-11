@@ -2,7 +2,7 @@
 환경변수(또는 Streamlit Secrets): GEMINI_API_KEY, APP_PASSCODE, (선택) GEMINI_MODEL
 (선택) FALLBACK_API_KEY[, FALLBACK_BASE_URL, FALLBACK_MODEL]: Gemini 한도 초과 시 쓰는 OpenAI 호환 무료 AI (기본 Groq)
 """
-import hmac, json, os, re, time, urllib.request
+import hmac, json, os, re, time, urllib.error, urllib.request
 import streamlit as st
 from google import genai
 from google.genai import errors, types
@@ -111,9 +111,13 @@ def fallback(contents, system, schema):
                                                        f"{json.dumps(schema, ensure_ascii=False)}"},
                          {"role": "user", "content": contents}]}
     req = urllib.request.Request(FB_URL.rstrip("/") + "/chat/completions", json.dumps(body).encode(),
-                                 {"Authorization": f"Bearer {FB_KEY}", "Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=90) as r:
-        return json.loads(json.load(r)["choices"][0]["message"]["content"])
+                                 {"Authorization": f"Bearer {FB_KEY}", "Content-Type": "application/json",
+                                  "User-Agent": "ns-rules/1.0"})  # 기본 Python-urllib UA는 Cloudflare가 403 차단
+    try:
+        with urllib.request.urlopen(req, timeout=90) as r:
+            return json.loads(json.load(r)["choices"][0]["message"]["content"])
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"대체 AI {e.code}: {e.read().decode(errors='replace')[:300]}") from None
 
 
 def generate(contents, system, schema, models=None):
