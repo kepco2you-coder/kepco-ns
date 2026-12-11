@@ -132,7 +132,7 @@ def cool(m, code, body=""):
     COOL[m] = time.time() + wait
 
 
-def generate(contents, system, schema, models=None, small=None, light=False):
+def generate(contents, system, schema, models=None, small=None, light=False, _again=True):
     """Gemini 모델들 → 무료 대체 AI들 순서로 시도. small: 압축본(작은 한도용). light: 가벼운 일은 작은 모델부터."""
     errs = []
     cfg = types.GenerateContentConfig(system_instruction=system, temperature=0,
@@ -160,6 +160,11 @@ def generate(contents, system, schema, models=None, small=None, light=False):
         except (ValueError, KeyError, OSError) as e:  # JSON 깨짐·시간 초과 → 다음
             if isinstance(e, TimeoutError): cool(m, 0)
             errs.append(f"{m} {type(e).__name__}")
+    # 분당 한도라 몇 초만 기다리면 풀리는 경우(Groq가 대기시간을 알려 줌)는 한 번만 기다렸다 재시도
+    wait = min((COOL.get(f[3], 0) for f in FALLBACKS), default=0) - time.time()
+    if _again and 0 < wait <= 20:
+        time.sleep(wait + 0.5)
+        return generate(contents, system, schema, models, small, light, _again=False)
     raise RuntimeError(("모든 AI 한도 초과 또는 실패: " + ", ".join(errs)) if errs else "지금 쓸 수 있는 AI가 없습니다(한도 대기 중)")
 
 

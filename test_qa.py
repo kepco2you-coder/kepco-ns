@@ -104,5 +104,14 @@ urllib.request.urlopen = spy
 qa.web_answer("x", EXP, None); assert seen == ["openai/gpt-oss-20b"], seen  # 쉬는 모델은 안 부름
 qa.T.clear(); qa.T["start"] = now - 100
 r = qa.no_rule("x", EXP, None, []); assert not r["ok"] and len(seen) == 1, "시간 초과 시 웹 검색 생략"
+# 분당 한도로 모두 막혔으면 짧게 기다렸다 한 번 재시도
+qa.COOL.clear(); n = []
+def busy(url, key, model, system, schema, contents):
+    n.append(model)
+    if len(n) <= len(qa.FALLBACKS):
+        raise urllib.error.HTTPError(url, 429, "x", {}, io.BytesIO(b"Please try again in 1.5s"))
+    return {"a": 1}
+qa.call_openai = busy; t0 = _t.time()
+assert qa.generate("x", "s", {"required": ["a"]}) == {"a": 1} and 1.5 < _t.time() - t0 < 5, n
 print("대기·시간제한 OK")
 print("ALL OK")
