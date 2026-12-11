@@ -85,8 +85,10 @@ def load():
     names = [m.name.split("/")[-1] for m in client.models.list()
              if "generateContent" in (m.supported_actions or [])]
     ok = [n for n in names if "flash" in n and not any(
-        x in n for x in ("image", "tts", "live", "audio", "exp", "preview"))]
-    models = sorted([n for n in ok if "lite" not in n], reverse=True) + sorted([n for n in ok if "lite" in n], reverse=True)
+        x in n for x in ("image", "tts", "live", "audio", "exp"))]
+    # 정식 → lite → preview 순 (preview도 모델별 한도가 따로라 마지막 예비로)
+    tier = lambda n: ("preview" in n, "lite" in n)
+    models = sorted(sorted(ok, reverse=True), key=tier)
     pin = secret("GEMINI_MODEL")  # 지정해도 고정하지 않고 맨 앞에만 둠
     if pin: models = [pin] + [m for m in models if m != pin]
     return idx, client, models or names[:1]
