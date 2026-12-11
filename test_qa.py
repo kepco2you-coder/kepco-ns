@@ -68,8 +68,9 @@ ANS = {"쟁점": "x", "결론": "판례상 가능합니다.", "설명": "대법�
        "출처": [{"제목": "가짜", "url": "https://fake.example/x"}]}
 def web_fake(tools):
     def f(req, timeout):
-        body = json.loads(req.data); assert body["model"].startswith("groq/compound"), body["model"]
-        assert "response_format" not in body
+        body = json.loads(req.data); assert "response_format" not in body
+        if "gpt-oss" in body["model"]: assert body["tools"] == [{"type": "browser_search"}], body
+        else: assert body["model"].startswith("groq/compound"), body["model"]
         msg = {"content": "```json\n" + json.dumps(ANS, ensure_ascii=False) + "\n```", "executed_tools": tools}
         return io.BytesIO(json.dumps({"choices": [{"message": msg}]}).encode())
     return f

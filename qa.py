@@ -237,10 +237,13 @@ def web_answer(q, exp, prev):
             errs.append(f"{m} {e.code}")
         except (ValueError, AttributeError, IndexError) as e:
             errs.append(f"{m} {type(e).__name__}")
-    for m in (("groq/compound", "groq/compound-mini") if _gk else ()):
+    # gpt-oss: Groq 내장 browser_search 도구 / compound: 검색 내장 모델 (계정에 따라 없을 수 있음)
+    for m in (("openai/gpt-oss-120b", "openai/gpt-oss-20b", "groq/compound", "groq/compound-mini") if _gk else ()):
         try:
-            body = {"model": m, "temperature": 0.2, "max_completion_tokens": 2000,
+            body = {"model": m, "temperature": 0.2, "max_completion_tokens": 2500,
                     "messages": [{"role": "system", "content": WEB}, {"role": "user", "content": prompt}]}
+            if "gpt-oss" in m:
+                body.update(tools=[{"type": "browser_search"}], tool_choice="required", reasoning_effort="low")
             req = urllib.request.Request(GROQ + "/chat/completions", json.dumps(body).encode(),
                                          {"Authorization": f"Bearer {_gk}", "Content-Type": "application/json",
                                           "User-Agent": "ns-rules/1.0"})
@@ -259,6 +262,7 @@ def web_answer(q, exp, prev):
             return out, web
         except urllib.error.HTTPError as e:
             errs.append(f"{m} {e.code}")
+            print(json.dumps({"web_http_fail": m, "code": e.code, "body": e.read().decode(errors="replace")[:300]}, ensure_ascii=False))
         except (ValueError, KeyError, OSError) as e:
             errs.append(f"{m} {type(e).__name__}")
     raise RuntimeError("웹 검색 답변 실패: " + ", ".join(errs or ["AI 키 없음"]))
