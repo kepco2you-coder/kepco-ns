@@ -5,7 +5,7 @@ if os.environ.get("SELFTEST") == "1":
     import qa
     qa.client = None  # Gemini 한도 초과 상황 재현
     print("SELFTEST chain:", [f[3] for f in qa.FALLBACKS], flush=True)
-    for i, q in enumerate(["태양광 3.2kW 요금상계거래 신청 방법", "4만kW 데이터센터 신규 접수 절차는?"]):
+    for i, q in enumerate(["집에 태양광 달았는데 한전에 뭐 신청해야됨?", "기존 8MW 쓰는 공장이 3MW 증설하면 계통영향평가 대상인지, 사전 공급요청은 언제까지 해야 하는지?"]):
         if i: time.sleep(65)
         t = time.time()
         try:

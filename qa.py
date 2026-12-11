@@ -47,14 +47,16 @@ SCHEMA = {"type": "object", "additionalProperties": False,
                   "type": "object", "additionalProperties": False, "required": ["id", "quote"],
                   "properties": {"id": {"type": "string"}, "quote": {"type": "string"}}}}}}
 
-EXPAND = """너는 한전 영업·요금 업무 검색 도우미다. 직원 질문을 규정 검색어로 바꾼다.
-- 일상 표현을 업무 용어로 바꾼다(예: 전기 새로 넣기→신규 전기사용신청, 태양광 상계→요금상계거래, 전기 끊기→전기사용계약 해지·공급정지).
-- 관련 법령·약관·세칙·지침의 조항 제목에 나올 법한 용어를 5~10개 낸다.
+EXPAND = """너는 한전 영업·요금·수요관리 업무 20년차 선임이다. 직원 질문은 구어체·줄임말·오타가 섞이거나, 반대로 여러 쟁점이 얽힌 전문적인 질문일 수 있다. 단어가 아니라 상황을 이해한다.
+- 의도: 질문자가 처한 상황(고객 유형·계약종별·용량·공급방식, 신규/증설/변경/해지 등)과 실제로 알고 싶은 것을 업무 용어로 1~2문장 재구성한다. 이전 대화가 있으면 이어지는 질문으로 해석한다.
+- 검색문: 법령·약관·세칙·지침 원문에 실제로 쓰일 법한 문장 3~6개. 서로 다른 측면(적용 요건, 신청·처리 절차, 요금·비용, 예외·제한, 관련 기준)을 하나씩 다룬다.
+- 검색어: 일상 표현을 업무 용어로 바꾼 핵심어 5~10개(예: 전기 새로 넣기→신규 전기사용신청, 태양광 상계→요금상계거래, 전기 끊기→전기사용계약 해지·공급정지).
 - capacity_kw: 신청 후 최종 계약전력을 kW로 환산한 값(없으면 0). 증설이면 기존 계약전력 + 증설량의 합계다(예: 8MW 사용 중 3MW 증설 → 11000). 1MW=1,000kW, 1만kW=10,000kW.
 - 신규·증설 건이면 신증설=true."""
 EXP_SCHEMA = {"type": "object", "additionalProperties": False,
-              "required": ["업무분류", "검색어", "capacity_kw", "신증설"],
-              "properties": {"업무분류": {"type": "string"},
+              "required": ["의도", "업무분류", "검색문", "검색어", "capacity_kw", "신증설"],
+              "properties": {"의도": {"type": "string"}, "업무분류": {"type": "string"},
+                             "검색문": {"type": "array", "items": {"type": "string"}, "maxItems": 6},
                              "검색어": {"type": "array", "items": {"type": "string"}, "maxItems": 10},
                              "capacity_kw": {"type": "number"}, "신증설": {"type": "boolean"}}}
 
@@ -162,24 +164,51 @@ def where(c):  # 근거 위치를 사람이 읽기 좋게
     return f"{d} {c['art']}"
 
 
+PICK = """너는 한전 영업·요금 업무 선임이다. 아래 후보 조문 목록(앞부분만 보임)에서 질문에 답하는 데 실제로 필요한 조문만 고른다.
+- 단어가 겹치는지가 아니라 질문 상황에 적용되는 조문인지로 판단한다.
+- 법령·약관·세칙·지침 조문을 우선하고, 상황별 매뉴얼 사례는 같은 상황일 때만 1~3개 고른다.
+- 중요한 순서로 최대 10개. 해당이 없으면 빈 배열."""
+PICK_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["선택"],
+               "properties": {"선택": {"type": "array", "items": {"type": "string"}, "maxItems": 10}}}
+
+
+def retrieve(base, exp, big):
+    """여러 검색문으로 각각 찾아 순위 합산(RRF) → 공식 규정 자리 보장 → AI가 질문에 맞는 조문만 선별."""
+    qs = [exp.get("의도", ""), *exp.get("검색문", []), " ".join([base, exp["업무분류"], *exp["검색어"]])]
+    score, byid = {}, {}
+    for s in filter(None, qs):
+        for r, c in enumerate(idx.search(s, 40)):
+            byid[id(c)] = c
+            score[id(c)] = score.get(id(c), 0) + 1 / (60 + r)
+    ranked = [byid[k] for k in sorted(score, key=score.get, reverse=True)]
+    gate = gate_chunks(idx.c) if big else []
+    cands = dedupe(gate + [c for c in ranked if rank(c["doc"]) < 4][:20] + [c for c in ranked if rank(c["doc"]) == 4][:8])[:28]
+    menu = "\n".join(f'[K{i + 1}] {where(c)}: {re.sub(r"\s+", " ", c["text"])[:180]}' for i, c in enumerate(cands))
+    try:
+        pick = generate(f"질문: {base}\n질문 의도: {exp.get('의도', '')}\n\n후보 조문:\n{menu}", PICK, PICK_SCHEMA, LITE, light=True)
+        chosen = [cands[int(k.strip("K[] ")) - 1] for k in pick["선택"] if k.strip("K[] ").isdigit() and 0 < int(k.strip("K[] ")) <= len(cands)]
+    except Exception as e:  # 선별 실패 시 순위대로
+        print(json.dumps({"pick_fail": str(e)[:200]}, ensure_ascii=False)); chosen = []
+    given = dedupe(gate + chosen)[:12] if chosen else cands[:14]
+    # 매뉴얼 사례가 근거로 적어 둔 공식 조문 원문을 함께 제공
+    return dedupe(given + refs_to_official([c for c in given if rank(c["doc"]) == 4], idx.c))[:16]
+
+
 def ask(q, prev):
     # 1) 질문을 업무 용어·검색어로 풀기 (이어지는 질문이면 앞 질문도 함께)
     base = f"{prev['q']}\n{q}" if prev else q
     exp = generate(base, EXPAND, EXP_SCHEMA, LITE, light=True)
     kw = max(exp.get("capacity_kw") or 0, kw_of(base))
     # 2) 검색 → 선결 조항(10MW 이상) 우선 → 목차·중복 제거
-    found = idx.search(" ".join([base, exp["업무분류"], *exp["검색어"]]), 30)
     big = kw >= 10000  # 분산에너지법 시행령 제25조: 10MW(10,000kW) 이상, 증설로 10MW 이상이 되는 경우 포함
-    given = dedupe((gate_chunks(idx.c) if big else []) + found)[:14]
-    # 매뉴얼 사례가 근거로 적어 둔 공식 조문(예: 기본공급약관 제89조) 원문을 함께 제공
-    given = dedupe(given + refs_to_official([c for c in given if rank(c["doc"]) == 4], idx.c))[:20]
+    given = retrieve(base, exp, big)
     if not given: return {"ok": False, "결론": NOTFOUND}
     ctx = "\n".join(f'<조문 id="C{i + 1}" 위치="{where(c)}">\n{c["text"]}\n</조문>' for i, c in enumerate(given))
     note = (f"\n\n[선결 확인] 질문의 용량이 약 {kw:,.0f}kW로 10MW 이상입니다. 전력계통영향평가 대상 여부부터 판단하세요."
             if big else "")
     hist = f"\n\n[이전 대화 — 맥락 참고용, 근거 아님]\n질문: {prev['q']}\n결론: {prev.get('결론', '')}" if prev else ""
-    tail = f"{hist}{note}\n\n질문: {q}"
-    small = squeeze(given, " ".join([q, exp["업무분류"], *exp["검색어"]]))
+    tail = f"{hist}{note}\n\n질문: {q}\n(질문 의도 정리: {exp.get('의도', '')})"
+    small = squeeze(given, " ".join([q, exp.get("의도", ""), *exp.get("검색문", []), *exp["검색어"]]))
     res = generate(ctx + tail, SYSTEM, SCHEMA, small=small + tail)
     near = [where(c) for c in given[:6]]
     if not res["found"]: return {"ok": False, "결론": f"{NOTFOUND}\n\n({res['결론']})", "near": near}

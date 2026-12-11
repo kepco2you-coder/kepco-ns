@@ -42,14 +42,23 @@ assert calls[0][0] == "openai/gpt-oss-20b", "가벼운 일은 작은 모델부�
 
 # ask 전체 흐름 (모델 응답은 실제 원문 문장으로 흉내)
 def fake_call(url, key, model, system, schema, contents):
-    if system == qa.EXPAND: return {"업무분류": "요금상계거래", "검색어": ["요금상계"], "capacity_kw": 3.2, "신증설": False}
+    if system == qa.EXPAND:
+        return {"의도": "주택용 3kW 고객이 태양광 3.2kW로 요금상계거래를 신청할 수 있는지와 절차", "업무분류": "요금상계거래",
+                "검색문": ["요금상계거래 신청 자격", "신재생 발전설비 용량 계약전력 이내"], "검색어": ["요금상계"],
+                "capacity_kw": 3.2, "신증설": False}
+    if system == qa.PICK:
+        PICKS.append(tok(contents) + tok(system))
+        ks = re.findall(r"\[(K\d+)\] ([^:]+):", contents)
+        return {"선택": [k for k, w in ks if "매뉴얼" not in w][:5] + ["K999", "엉터리"]}  # 잘못된 id는 무시돼야 함
     m = re.search(r'<조문 id="(C\d+)" 위치="([^"]*)">\n(.*?)\n</조문>', contents, re.S)
     assert "매뉴얼" not in m.group(2), "압축본 맨 앞이 매뉴얼 (공식 규정이 먼저여야 함)"
     line = max(m.group(3).split("\n"), key=len)[:60]
     return {"쟁점": "x", "found": True, "결론": "x", "설명": "x", "처리절차": [], "확인사항": [],
             "citations": [{"id": m.group(1), "quote": line}]}
+PICKS = []
 qa.call_openai = fake_call
 r = qa.ask("태양광 3.2kW 요금상계거래 신청 방법", None)
 assert "결론" in r, r
+print("선별 요청 크기(토큰):", PICKS); assert PICKS and PICKS[0] + 300 < 8000, "선별 요청이 Groq 한도 초과"
 print("ask 결과:", "ok" if r["ok"] else r["결론"][:80])
 print("ALL OK")
