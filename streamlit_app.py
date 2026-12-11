@@ -46,9 +46,15 @@ def show(res):
     if res["확인사항"]:
         st.warning("**확인할 사항**\n\n" + "\n".join(
             f"- {md(re.sub(r'^\s*(\d+\s*단계\s*[:.]?|\d+[.)])\s*', '', s))}" for s in res["확인사항"]))
-    st.markdown("**근거 위치** (법령·약관·세칙·지침 원문 그대로 인용, 자동 검증 통과)")
-    for w, quote in res["sources"]:
-        st.markdown(md(f"- **{w}** — \"{quote}\""))
+    if res["sources"]:
+        st.markdown("**근거 위치** (법령·약관·세칙·지침 원문 그대로 인용, 자동 검증 통과)")
+        for w, quote in res["sources"]:
+            st.markdown(md(f"- **{w}** — \"{quote}\""))
+    else:
+        st.info("**공식 규정 근거 미확인**: 상황별 매뉴얼 실무 사례를 바탕으로 한 안내입니다. "
+                "처리 전 관련 지침·약관 등 별도 규정을 반드시 확인하세요.")
+        for w, quote in res.get("manual", []):
+            st.markdown(md(f"- 참고 사례 **{w}** — \"{quote}\""))
     if res.get("guides"):
         st.caption("참고한 실무 가이드(근거 아님): " + md(", ".join(res["guides"])))
     if res.get("sec"): st.caption(f"응답 시간 {res['sec']}초 · 답한 모델 {res.get('model') or '-'}")
